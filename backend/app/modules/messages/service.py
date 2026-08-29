@@ -1,0 +1,643 @@
+"""Conversation history and outbound sending.
+
+A thread is a contact: the CRM already owns the person, so grouping by contact keeps
+one history per client no matter which channel a message arrived on. Record scope is
+applied to the contact, so an employee limited to assigned records sees only the
+conversations they are responsible for.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+import structlog
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.context import ActorContext, RecordScope
+from app.models import Contact, Integration, Lead, Message, Pipeline
+from app.modules.entities.service import serialize
+from app.modules.integrations.service import require_waha
+from app.modules.integrations.transcription import transcribe_voice
+from app.modules.integrations.waha import (
+    WahaError,
+    chat_id_for_phone,
+    download_media,
+    fetch_chat_history,
+    phone_from_chat_id,
+    resolve_phone_chat_id,
+    send_text,
+)
+from app.modules.leads.schemas import LeadCreate
+from app.modules.leads.service import create_lead_in_transaction
+from app.modules.messages.schemas import DIRECTION_IN, DIRECTION_OUT, MessageSend
+from app.modules.outbox.service import emit
+from app.shared.audit import add_audit
+
+logger = structlog.get_logger(__name__)
+
+THREAD_LIMIT = 100
+THREAD_MESSAGE_LIMIT = 300
+BODY_LIMIT = 4000
+
+
+async def list_messages(session: AsyncSession, actor: ActorContext) -> list[dict[str, object]]:
+    actor.require("messages.read")
+    rows = (
+        await session.execute(
+            select(Message)
+            .where(Message.organization_id == actor.tenant.organization_id)
+            .order_by(Message.occurred_at.desc())
+            .limit(THREAD_MESSAGE_LIMIT)
+        )
+    ).scalars()
+    return [serialize(row) for row in rows]
+
+
+def whatsapp_chat_id(contact: Contact) -> str:
+    """The number to address on WhatsApp: the channel handle, else the filed phone.
+
+    They are usually the same, but a client filed under an office landline can still
+    message from a mobile — delivery must follow the handle they actually write from.
+    """
+    return chat_id_for_phone(contact.whatsapp or contact.phone)
+
+
+def _contact_name(contact: Contact) -> str:
+    return " ".join(part for part in (contact.first_name, contact.last_name) if part).strip()
+
+
+async def _lead_for_contact(
+    session: AsyncSession, organization_id: UUID, contact_id: UUID
+) -> Lead | None:
+    return (
+        await session.execute(
+            select(Lead)
+            .where(
+                Lead.organization_id == organization_id,
+                Lead.contact_id == contact_id,
+            )
+            .order_by(Lead.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _default_lead_destination(
+    session: AsyncSession, organization_id: UUID
+) -> tuple[UUID, UUID] | None:
+    pipelines = list(
+        (
+            await session.execute(
+                select(Pipeline)
+                .where(
+                    Pipeline.organization_id == organization_id,
+                    Pipeline.entity_type == "lead",
+                )
+                .options(selectinload(Pipeline.stages))
+                .order_by(Pipeline.created_at, Pipeline.id)
+            )
+        )
+        .scalars()
+        .unique()
+    )
+    if not pipelines:
+        return None
+    pipeline = next(
+        (item for item in pipelines if bool((item.settings or {}).get("is_default"))),
+        pipelines[0],
+    )
+    stages = sorted(pipeline.stages, key=lambda item: item.position)
+    if not stages:
+        return None
+    return pipeline.id, stages[0].id
+
+
+async def _ensure_inbound_lead(
+    session: AsyncSession, actor: ActorContext, contact: Contact
+) -> Lead | None:
+    lead = await _lead_for_contact(session, actor.organization_id, contact.id)
+    if lead is not None:
+        return lead
+    destination = await _default_lead_destination(session, actor.organization_id)
+    if destination is None:
+        logger.warning(
+            "inbound_lead_not_created",
+            organization_id=str(actor.organization_id),
+            contact_id=str(contact.id),
+            reason="no_lead_pipeline_stage",
+        )
+        return None
+    pipeline_id, stage_id = destination
+    return await create_lead_in_transaction(
+        session,
+        actor,
+        LeadCreate(
+            title=_contact_name(contact) or contact.phone or "WhatsApp client",
+            contact_id=contact.id,
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            source="whatsapp",
+        ),
+        source="INTEGRATION",
+    )
+
+
+async def list_threads(
+    session: AsyncSession,
+    actor: ActorContext,
+    *,
+    channel: str | None = None,
+    needs_reply: bool = False,
+) -> list[dict[str, Any]]:
+    """One row per contact, carrying that contact's most recent message.
+
+    The latest message is picked with a window function rather than by slicing a
+    recent-messages page, so a quiet thread cannot disappear just because other
+    contacts have been busier.
+    """
+    actor.require("messages.read")
+    ranked = select(
+        Message.contact_id.label("contact_id"),
+        Message.body.label("body"),
+        Message.direction.label("direction"),
+        Message.channel.label("channel"),
+        Message.occurred_at.label("occurred_at"),
+        func.row_number()
+        .over(
+            partition_by=Message.contact_id,
+            order_by=(Message.occurred_at.desc(), Message.id.desc()),
+        )
+        .label("rank"),
+    ).where(
+        Message.organization_id == actor.organization_id,
+        Message.contact_id.is_not(None),
+    )
+    if channel:
+        ranked = ranked.where(Message.channel == channel)
+    latest = ranked.subquery()
+
+    stmt = (
+        select(Contact, latest.c.body, latest.c.direction, latest.c.channel, latest.c.occurred_at)
+        .join(latest, latest.c.contact_id == Contact.id)
+        .where(latest.c.rank == 1, Contact.organization_id == actor.organization_id)
+    )
+    if actor.record_scope == RecordScope.ASSIGNED:
+        stmt = stmt.where(Contact.responsible_membership_id == actor.membership_id)
+    if needs_reply:
+        # An inbound last message is the only server-side definition of "waiting":
+        # nobody has answered since the client wrote.
+        stmt = stmt.where(latest.c.direction == DIRECTION_IN)
+
+    rows = await session.execute(stmt.order_by(latest.c.occurred_at.desc()).limit(THREAD_LIMIT))
+    return [
+        {
+            "contact_id": str(contact.id),
+            "name": _contact_name(contact) or contact.phone or "Без имени",
+            "phone": contact.phone,
+            "channel": last_channel,
+            "last_message": body,
+            "last_direction": direction,
+            "last_occurred_at": occurred_at.isoformat() if occurred_at else None,
+            "needs_reply": direction == DIRECTION_IN,
+        }
+        for contact, body, direction, last_channel, occurred_at in rows
+    ]
+
+
+async def _visible_contact(
+    session: AsyncSession, actor: ActorContext, contact_id: UUID
+) -> Contact:
+    stmt = select(Contact).where(
+        Contact.id == contact_id, Contact.organization_id == actor.organization_id
+    )
+    if actor.record_scope == RecordScope.ASSIGNED:
+        stmt = stmt.where(Contact.responsible_membership_id == actor.membership_id)
+    contact = (await session.execute(stmt)).scalar_one_or_none()
+    if contact is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Contact not found")
+    return contact
+
+
+async def list_thread(
+    session: AsyncSession, actor: ActorContext, contact_id: UUID
+) -> dict[str, Any]:
+    """Full history for one contact, oldest first so the UI can render it directly."""
+    actor.require("messages.read")
+    contact = await _visible_contact(session, actor, contact_id)
+    await _sync_whatsapp_history(session, actor, contact)
+    rows = list(
+        (
+            await session.execute(
+                select(Message)
+                .where(
+                    Message.organization_id == actor.organization_id,
+                    Message.contact_id == contact.id,
+                )
+                .order_by(Message.occurred_at.desc(), Message.id.desc())
+                .limit(THREAD_MESSAGE_LIMIT)
+            )
+        ).scalars()
+    )
+    rows.reverse()
+    return {
+        "contact": {
+            "id": str(contact.id),
+            "name": _contact_name(contact) or contact.phone or "Без имени",
+            "phone": contact.phone,
+        },
+        "messages": [
+            {
+                "id": str(row.id),
+                "channel": row.channel,
+                "direction": row.direction,
+                "body": row.body,
+                "media_type": row.media_type,
+                "occurred_at": row.occurred_at.isoformat() if row.occurred_at else None,
+            }
+            for row in rows
+        ],
+    }
+
+
+async def _sync_whatsapp_history(
+    session: AsyncSession, actor: ActorContext, contact: Contact
+) -> int:
+    """Reconcile the local thread with WAHA without replaying historical events."""
+    try:
+        _integration, config, api_key = await require_waha(session, actor.organization_id)
+        chat_id = whatsapp_chat_id(contact)
+        history = await fetch_chat_history(config, api_key, chat_id, limit=THREAD_MESSAGE_LIMIT)
+    except (HTTPException, WahaError) as exc:
+        logger.warning(
+            "whatsapp_history_sync_skipped",
+            organization_id=str(actor.organization_id),
+            contact_id=str(contact.id),
+            reason=str(exc.detail) if isinstance(exc, HTTPException) else str(exc),
+        )
+        return 0
+    if not history:
+        return 0
+
+    external_ids = [str(item["external_id"]) for item in history]
+    existing_rows = list(
+        (
+            await session.execute(
+                select(Message).where(
+                    Message.organization_id == actor.organization_id,
+                    Message.external_id.in_(external_ids),
+                )
+            )
+        ).scalars()
+    )
+    existing = {str(row.external_id): row for row in existing_rows if row.external_id}
+    lead = await _lead_for_contact(session, actor.organization_id, contact.id)
+    inserted = 0
+    for item in history:
+        external_id = str(item["external_id"])
+        known = existing.get(external_id)
+        if known is not None:
+            # Earlier webhook-only imports used receipt time. Provider time restores
+            # the actual dialogue order, including messages missed around reconnects.
+            known.occurred_at = item["occurred_at"]
+            continue
+        session.add(
+            Message(
+                organization_id=actor.organization_id,
+                channel="whatsapp",
+                direction=str(item["direction"]),
+                contact_id=contact.id,
+                lead_id=lead.id if lead else None,
+                body=str(item["body"])[:BODY_LIMIT],
+                external_id=external_id,
+                occurred_at=item["occurred_at"],
+            )
+        )
+        inserted += 1
+    try:
+        await session.commit()
+    except IntegrityError:
+        # Two browser polls can reconcile the same chat concurrently. The unique
+        # provider id decides the winner; the next read sees its committed rows.
+        await session.rollback()
+        return 0
+    return inserted
+
+
+def _message_event_payload(
+    message: Message, contact: Contact, lead: Lead | None = None
+) -> dict[str, Any]:
+    return {
+        "entity_type": "message",
+        "id": str(message.id),
+        "channel": message.channel,
+        "direction": message.direction,
+        "contact_id": str(contact.id),
+        "contact_name": _contact_name(contact),
+        "contact_phone": contact.phone,
+        "lead_id": str(message.lead_id) if message.lead_id else None,
+        "lead_pipeline_id": str(lead.pipeline_id) if lead else None,
+        "lead_stage_id": str(lead.stage_id) if lead else None,
+        "lead_ai_paused": lead.ai_paused if lead else None,
+        "body": message.body,
+    }
+
+
+async def send_message(
+    session: AsyncSession, actor: ActorContext, data: MessageSend, source: str = "USER"
+) -> dict[str, Any]:
+    """Deliver one message through the tenant's channel and record what was sent.
+
+    The provider call happens before the row is written: the send is the irreversible
+    step, so a failed send must leave no history behind. The reverse window — sent but
+    not recorded — is logged with the provider id so it can be reconciled by hand.
+    """
+    actor.require("messages.send")
+    contact = await _visible_contact(session, actor, data.contact_id)
+    lead = await _lead_for_contact(session, actor.organization_id, contact.id)
+    if source != "AI_AUTOPILOT" and lead is not None and not lead.ai_paused:
+        # A human just spoke for this lead -- directly, or through a confirmed AI
+        # Operator command. Autopilot yields until someone explicitly resumes it,
+        # so it can never talk over an operator who just took the conversation.
+        lead.ai_paused = True
+        add_audit(
+            session,
+            actor,
+            action="lead.ai_pause",
+            entity_type="lead",
+            entity_id=lead.id,
+            old_values={"ai_paused": False},
+            new_values={"ai_paused": True},
+            reason="Manual reply sent; autopilot yields to the operator",
+            source=source,
+        )
+    _integration, config, api_key = await require_waha(session, actor.organization_id)
+    try:
+        chat_id = whatsapp_chat_id(contact)
+        external_id = await send_text(config, api_key, chat_id, data.body)
+    except WahaError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+
+    # Held separately: the rollback below expires the instance, and reading an
+    # expired attribute outside the greenlet context raises instead of loading.
+    contact_id = contact.id
+    message = Message(
+        organization_id=actor.organization_id,
+        channel=data.channel,
+        direction=DIRECTION_OUT,
+        contact_id=contact_id,
+        lead_id=lead.id if lead else None,
+        body=data.body,
+        external_id=external_id or None,
+    )
+    session.add(message)
+    try:
+        await session.flush()
+        add_audit(
+            session,
+            actor,
+            action="message.send",
+            entity_type="message",
+            entity_id=message.id,
+            old_values=None,
+            new_values={
+                "channel": data.channel,
+                "contact_id": str(contact.id),
+                "external_id": external_id or None,
+            },
+            reason="Sent message",
+            source=source,
+        )
+        emit(
+            session,
+            actor,
+            event_type="message.sent",
+            aggregate_type="message",
+            aggregate_id=message.id,
+            payload=_message_event_payload(message, contact, lead),
+            source=source,
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        logger.error(
+            "message_sent_but_not_recorded",
+            organization_id=str(actor.organization_id),
+            contact_id=str(contact_id),
+            external_id=external_id,
+        )
+        raise
+    return {
+        "id": str(message.id),
+        "channel": data.channel,
+        "direction": DIRECTION_OUT,
+        "body": data.body,
+        "external_id": external_id or None,
+    }
+
+
+async def _describe_media(
+    session: AsyncSession, integration: Integration, media: tuple[str, str]
+) -> tuple[str, str | None]:
+    """Turn a captionless attachment into ``(body, media_type)``.
+
+    Never raises: a provider outage, a download refusal or a failed transcription
+    all fall back to a placeholder so the client's message still reaches the inbox.
+    """
+    url, mimetype = media
+    if not mimetype.lower().startswith("audio"):
+        return "[Медиа-сообщение]", None
+    try:
+        _integration, config, api_key = await require_waha(session, integration.organization_id)
+        data, content_type = await download_media(config, api_key, url)
+    except (HTTPException, WahaError):
+        return "[Голосовое сообщение — не удалось загрузить]", "voice"
+    transcript = await transcribe_voice(data, mimetype or content_type)
+    return transcript or "[Голосовое сообщение — распознать не удалось]", "voice"
+
+
+async def record_inbound(
+    session: AsyncSession,
+    actor: ActorContext,
+    integration: Integration,
+    chat_id: str,
+    body: str,
+    external_id: str | None,
+    display_name: str | None,
+    direction: str = DIRECTION_IN,
+    media: tuple[str, str] | None = None,
+) -> Message | None:
+    """Store one provider message against a contact, creating it if new.
+
+    This includes messages sent from WhatsApp itself: the inbox is backed by the CRM
+    table rather than live provider history, so ignoring ``fromMe`` would hide manual
+    manager replies. The webhook is token-authenticated and provider ids are unique.
+
+    ``media`` is ``(url, mimetype)`` for a message WAHA reported as having an
+    attachment but no caption. A voice note is transcribed and stored as ordinary
+    text -- everything downstream (the inbox, the autopilot) reads ``Message.body``
+    and has no separate concept of audio. Any other attachment kind, or a failed
+    transcription, becomes a placeholder rather than a dropped message.
+    """
+    media_type: str | None = None
+    if not body.strip():
+        if media is None:
+            return None
+        body, media_type = await _describe_media(session, integration, media)
+    if not body.strip():
+        return None
+    if str(chat_id).strip().casefold().endswith("@lid"):
+        _integration, config, api_key = await require_waha(
+            session, integration.organization_id
+        )
+        try:
+            chat_id = await resolve_phone_chat_id(config, api_key, chat_id)
+        except WahaError as exc:
+            # A provider outage is retryable. Returning a successful no-op here would
+            # permanently lose the inbound message because WAHA would stop retrying.
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+    phone = phone_from_chat_id(chat_id)
+    if not phone:
+        logger.warning(
+            "inbound_sender_unresolved",
+            organization_id=str(integration.organization_id),
+            chat_id_domain=str(chat_id).partition("@")[2],
+        )
+        return None
+    if external_id:
+        duplicate = (
+            await session.execute(
+                select(Message.id).where(
+                    Message.organization_id == integration.organization_id,
+                    Message.external_id == external_id,
+                )
+            )
+        ).scalar_one_or_none()
+        # Providers retry webhooks; the provider id makes replay a no-op.
+        if duplicate is not None:
+            return None
+
+    contact = (
+        await session.execute(
+            select(Contact).where(
+                Contact.organization_id == integration.organization_id,
+                Contact.phone == phone,
+            )
+        )
+    ).scalar_one_or_none()
+    if contact is None:
+        actor.require("contacts.create")
+        candidate = Contact(
+            organization_id=integration.organization_id,
+            first_name=(display_name or phone)[:120],
+            phone=phone,
+            # They wrote from this number, so it is their handle until someone edits it.
+            whatsapp=phone,
+        )
+        try:
+            async with session.begin_nested():
+                session.add(candidate)
+                await session.flush()
+        except IntegrityError:
+            # A concurrent webhook may have created the same phone while this request
+            # was resolving its LID. The unique constraint identifies the winner.
+            contact = (
+                await session.execute(
+                    select(Contact).where(
+                        Contact.organization_id == integration.organization_id,
+                        Contact.phone == phone,
+                    )
+                )
+            ).scalar_one()
+        else:
+            contact = candidate
+            add_audit(
+                session,
+                actor,
+                action="contact.create",
+                entity_type="contact",
+                entity_id=contact.id,
+                old_values=None,
+                new_values={
+                    "first_name": contact.first_name,
+                    "phone": contact.phone,
+                    "source": "whatsapp",
+                },
+                reason="Created from authenticated WAHA webhook",
+                source="INTEGRATION",
+            )
+            emit(
+                session,
+                actor,
+                event_type="contact.created",
+                aggregate_type="contact",
+                aggregate_id=contact.id,
+                payload={
+                    "entity_type": "contact",
+                    "id": str(contact.id),
+                    "first_name": contact.first_name,
+                    "phone": contact.phone,
+                    "source": "whatsapp",
+                },
+                source="INTEGRATION",
+            )
+
+    lead = await _ensure_inbound_lead(session, actor, contact)
+    message = Message(
+        organization_id=integration.organization_id,
+        channel="whatsapp",
+        direction=direction,
+        contact_id=contact.id,
+        lead_id=lead.id if lead else None,
+        body=body[:BODY_LIMIT],
+        media_type=media_type,
+        external_id=external_id,
+    )
+    session.add(message)
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        if external_id:
+            duplicate = (
+                await session.execute(
+                    select(Message.id).where(
+                        Message.organization_id == integration.organization_id,
+                        Message.external_id == external_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if duplicate is not None:
+                logger.info(
+                    "inbound_message_duplicate",
+                    organization_id=str(integration.organization_id),
+                    external_id=external_id,
+                )
+                return None
+        raise
+    emit(
+        session,
+        actor,
+        event_type="message.sent" if direction == DIRECTION_OUT else "message.received",
+        aggregate_type="message",
+        aggregate_id=message.id,
+        payload=_message_event_payload(message, contact, lead),
+        source="INTEGRATION",
+    )
+    await session.commit()
+    return message
+
+
+async def bulk_send_messages(
+    session: AsyncSession, actor: ActorContext, arguments: dict[str, object]
+) -> dict[str, object]:
+    del session, arguments
+    actor.require("messages.bulk_send")
+    raise HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "INTEGRATION_UNAVAILABLE: bulk messaging needs opt-out and rate-limit policy first",
+    )

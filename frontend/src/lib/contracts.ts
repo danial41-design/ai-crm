@@ -1,0 +1,329 @@
+export type PendingAction = {
+  id: string;
+  version: number;
+  toolKey: string;
+  riskLevel?: string;
+  preview: unknown;
+  warnings?: string[];
+  expiresAt?: string;
+};
+
+export type ToolResult = {
+  status: string;
+  data?: unknown;
+  pending_action_id?: string;
+  expected_version?: number;
+  preview?: unknown;
+  warnings?: string[];
+  expires_at?: string;
+  risk_level?: string;
+  execution_id?: string;
+};
+
+export type CommandResult = {
+  status: string;
+  state: string;
+  execution_id: string;
+  conversation_id: string;
+  question?: string;
+  response?: string;
+  error?: { code: string; message: string };
+  results?: Array<{ tool_key: string; result: ToolResult }>;
+};
+
+export type Lead = {
+  id: string;
+  title: string;
+  pipeline_id: string;
+  stage_id: string;
+  estimated_value: string | null;
+  currency: string | null;
+  notes: string | null;
+  source: string | null;
+  contact_id: string | null;
+  status: string;
+  custom_data: Record<string, unknown>;
+  ai_paused: boolean;
+  updated_at: string;
+  version: number;
+};
+
+export type Contact = {
+  id: string;
+  first_name: string;
+  last_name: string | null;
+  phone: string | null;
+  email: string | null;
+  whatsapp: string | null;
+  telegram: string | null;
+  instagram: string | null;
+};
+
+export type ClientWorkspace = {
+  lead: Lead;
+  contact: Contact | null;
+  messages: Array<{
+    id: string;
+    direction: "IN" | "OUT";
+    body: string;
+    occurred_at: string;
+  }>;
+  activities: Array<{ id: string; type: string; payload: Record<string, unknown>; occurred_at: string }>;
+  audit: Array<{ id: string; action: string; reason: string | null; timestamp: string }>;
+};
+
+export type Stage = {
+  id: string;
+  pipeline_id: string;
+  name: string;
+  position: number;
+  probability: number;
+  type: string;
+  settings: Record<string, unknown>;
+};
+
+// --- Stage agent configuration (autopilot) ---------------------------------------
+// Mirrors backend/app/modules/pipelines/stage_config.py. Stored under
+// stage.settings.ai; read via GET /pipelines/agent-config/vocabulary.
+
+export type FactScope = "organization" | "contact" | "lead";
+
+export type ScenarioAction =
+  | "reply"
+  | "send_template"
+  | "reply_stop"
+  | "stop"
+  | "silent"
+  | "defer"
+  | "dont_rush"
+  | "progressive"
+  | "handoff";
+
+export type ScheduleMode = "preserve" | "defer" | "stop" | "after_attachment" | "exact_time";
+
+export type RequiredField = {
+  key: string;
+  label: string;
+  scope: FactScope;
+  question: string;
+  question_key: string;
+  priority: number;
+  accept_inferred: boolean;
+  min_confidence: number;
+  clarify_conflict: boolean;
+  askable: boolean;
+};
+
+export type ScenarioSchedule = {
+  mode: ScheduleMode;
+  delay_value: number | null;
+  delay_unit: "minutes" | "hours" | "days" | null;
+  sequence: number[];
+};
+
+export type ScenarioRule = {
+  trigger: string;
+  action: ScenarioAction;
+  template: string | null;
+  target_stage: string | null;
+  schedule: ScenarioSchedule;
+  instruction: string;
+};
+
+export type TransitionRules = {
+  require_all_fields: boolean;
+  on_complete: "next" | "stay" | "manual";
+  target_stage: string | null;
+  require_confirmation: boolean;
+};
+
+export type TouchPolicy = {
+  enabled: boolean;
+  delay_hours: number;
+  max_touches: number;
+  quiet_hours: [number, number] | null;
+  stop_after_max: boolean;
+};
+
+export type StageAgentConfig = {
+  version: number;
+  ai_enabled: boolean;
+  questions_enabled: boolean;
+  goal: string;
+  strategy_steps: string[];
+  required_fields: RequiredField[];
+  scenarios: ScenarioRule[];
+  transition: TransitionRules;
+  touch: TouchPolicy;
+};
+
+export type StageVocabulary = {
+  version: number;
+  settings_key: string;
+  scopes: Array<{ value: FactScope; outlives_deal: boolean }>;
+  actions: Array<{ value: ScenarioAction; sends_message: boolean }>;
+  schedule_modes: ScheduleMode[];
+  delay_units: string[];
+  triggers: Array<{ value: string; safety: boolean; priority: string }>;
+  custom_trigger_pattern: string;
+  on_complete: Array<"next" | "stay" | "manual">;
+  defaults: StageAgentConfig;
+  limits: {
+    strategy_steps: number;
+    required_fields: number;
+    scenarios: number;
+    goal_length: number;
+    question_length: number;
+  };
+};
+
+export type Pipeline = {
+  id: string;
+  name: string;
+  entity_type: string;
+  settings: Record<string, unknown>;
+  stages: Stage[];
+};
+
+export type Transition = {
+  id: string;
+  pipeline_id: string;
+  source_stage_id: string;
+  target_stage_id: string;
+  enabled: boolean;
+};
+
+export type MessageThread = {
+  contact_id: string;
+  name: string;
+  phone: string | null;
+  channel: string;
+  last_message: string;
+  last_direction: "IN" | "OUT";
+  last_occurred_at: string | null;
+  needs_reply: boolean;
+};
+
+export type ThreadMessage = {
+  id: string;
+  channel: string;
+  direction: "IN" | "OUT";
+  body: string;
+  media_type: "voice" | null;
+  occurred_at: string | null;
+};
+
+export type ThreadDetail = {
+  contact: { id: string; name: string; phone: string | null };
+  messages: ThreadMessage[];
+};
+
+export type Integration = {
+  id: string;
+  provider: string;
+  status: "CONNECTED" | "DISCONNECTED" | "ERROR";
+  credential_ref: string | null;
+  config: { base_url: string; session: string; phone?: string; push_name?: string };
+  last_error: string | null;
+};
+
+/** The webhook token is returned only by the connect call and never read back. */
+export type WahaConnected = {
+  integration: Integration;
+  webhook_path: string;
+  webhook_token: string;
+};
+
+export type WahaQrResponse = {
+  session: string;
+  qr_image?: string | null;
+  status: string;
+};
+
+export type WahaQrSessionStatus = {
+  status: string;
+  ok: boolean;
+  phone?: string | null;
+  push_name?: string | null;
+  integration?: Integration | null;
+};
+
+/** One uploaded company material. `text_length` stands in for the extraction itself:
+ *  returning every material's full text on a list request would be megabytes. */
+export type KnowledgeAsset = {
+  id: string;
+  title: string;
+  description: string | null;
+  kind: string;
+  media_type: string;
+  file_name: string;
+  byte_size: number;
+  status: "PROCESSING" | "READY" | "FAILED";
+  error: string | null;
+  tags: string[];
+  sendable: boolean;
+  auto_attach_first_contact: boolean;
+  send_conditions: string | null;
+  uploaded_by: string | null;
+  uploaded_at: string;
+  processed_at: string | null;
+  text_length: number;
+  chunk_count: number;
+  version: number;
+};
+
+export type KnowledgeMeta = {
+  extensions: string[];
+  accept: string;
+  kinds: string[];
+  limits_mb: Record<string, number>;
+  suggested_tags: string[];
+};
+
+/** A batch upload reports per file: one rejected video must not discard the rest. */
+export type KnowledgeUploadResult = {
+  file_name: string;
+  status: "accepted" | "rejected";
+  asset: KnowledgeAsset | null;
+  error: string | null;
+};
+
+export type DraftAttachment = {
+  id: string;
+  title: string;
+  file_name: string;
+  media_type: string;
+  kind: string;
+  byte_size: number;
+  reason: string;
+};
+
+/** NEW - no history yet; REPLY - the client wrote last; AWAITING - we did. */
+export type ConversationState = "NEW" | "REPLY" | "AWAITING";
+
+export type MessageDraft = {
+  conversation_state: ConversationState;
+  message: string;
+  attachments: DraftAttachment[];
+  reason: string;
+  should_send: boolean;
+  warning: string | null;
+  usage: {
+    messages_used: number;
+    summary_used: boolean;
+    /** Knowledge fragments in the prompt, and how many of those could be attached. */
+    fragments_used: number;
+    attachments_offered: number;
+    prompt_chars: number;
+  };
+};
+
+/** Staging a send returns a pending action; it is confirmed through the HITL route. */
+export type OutreachStaged = {
+  status: string;
+  pending_action_id: string | null;
+  expected_version: number | null;
+  preview: Record<string, unknown> | null;
+  warnings: string[];
+  expires_at: string | null;
+};

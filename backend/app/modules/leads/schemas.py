@@ -1,0 +1,92 @@
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class LeadCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    pipeline_id: UUID
+    stage_id: UUID
+    contact_id: UUID | None = None
+    company_id: UUID | None = None
+    responsible_membership_id: UUID | None = None
+    source: str | None = None
+    status: str = "OPEN"
+    estimated_value: Decimal | None = None
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    notes: str | None = Field(default=None, max_length=4000)
+    custom_data: dict[str, Any] = Field(default_factory=dict)
+
+
+class ClientContactCreate(BaseModel):
+    first_name: str = Field(min_length=1, max_length=120)
+    last_name: str | None = Field(default=None, max_length=120)
+    phone: str | None = Field(default=None, max_length=50)
+    email: str | None = Field(default=None, max_length=320)
+    whatsapp: str | None = Field(default=None, max_length=50)
+    telegram: str | None = Field(default=None, max_length=120)
+    instagram: str | None = Field(default=None, max_length=120)
+
+
+class LeadClientCreate(BaseModel):
+    lead: LeadCreate
+    contact: ClientContactCreate
+
+
+class LeadUpdate(BaseModel):
+    title: str | None = None
+    #: Lets a card created without contact details be linked to one later; without it a
+    #: client added by name alone could never be made reachable.
+    contact_id: UUID | None = None
+    responsible_membership_id: UUID | None = None
+    source: str | None = None
+    status: str | None = None
+    estimated_value: Decimal | None = None
+    currency: str | None = None
+    notes: str | None = Field(default=None, max_length=4000)
+    custom_data: dict[str, Any] | None = None
+    expected_version: int
+
+
+class LeadMove(BaseModel):
+    target_pipeline_id: UUID
+    target_stage_id: UUID
+    reason: str = Field(min_length=3, max_length=1000)
+    expected_version: int | None = None
+
+
+class LeadAIControl(BaseModel):
+    paused: bool
+    reason: str = Field(min_length=3, max_length=1000)
+    expected_version: int
+
+
+class LeadOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    title: str
+    pipeline_id: UUID
+    stage_id: UUID
+    contact_id: UUID | None
+    company_id: UUID | None
+    responsible_membership_id: UUID | None
+    source: str | None
+    status: str
+    estimated_value: Decimal | None
+    currency: str | None
+    notes: str | None
+    custom_data: dict[str, Any]
+    ai_paused: bool
+    #: Drives the board's "no movement for N" pill, so a stalled card is visible.
+    updated_at: datetime
+    version: int
+
+
+class MoveResult(BaseModel):
+    lead: LeadOut
+    old_pipeline_id: UUID
+    old_stage_id: UUID
+    audit_id: UUID

@@ -1,0 +1,99 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   Landing palette. The public pages own these tokens and classes; the
+   workspace never reads them, so the two designs stay independent.
+   ========================================================================== */
+:root { color-scheme: light; --ink:#101315; --lime:#c9ff47; --fog:#f3f4ef; }
+* { box-sizing: border-box; }
+body { margin:0; background:#f7f7f3; color:var(--ink); font-family:Arial, Helvetica, sans-serif; }
+button,input,textarea,select { font:inherit; }
+.grid-bg { background-image:linear-gradient(#1013150a 1px,transparent 1px),linear-gradient(90deg,#1013150a 1px,transparent 1px);background-size:32px 32px; }
+.card { background:#fff;border:1px solid #dedfd8;border-radius:20px;box-shadow:0 12px 40px #1013150a; }
+.btn { display:inline-flex;align-items:center;justify-content:center;gap:.5rem;border-radius:12px;padding:.75rem 1rem;font-weight:700;transition:.2s; }
+.btn-primary { background:var(--ink);color:white; }.btn-primary:hover{transform:translateY(-1px);background:#2a2f31}
+.btn-accent { background:var(--lime);color:var(--ink);border:1px solid var(--ink); }
+.input { width:100%;border:1px solid #cfd1c8;border-radius:12px;padding:.8rem 1rem;background:white;outline:none; }
+.input:focus { border-color:#101315;box-shadow:0 0 0 3px #c9ff4755; }
+
+/* ==========================================================================
+   onAIcode workspace theme.
+
+   Ported from the clients-cco design system. Light is declared on :root so a
+   render that never reaches the bootstrap script is still readable; the script
+   in the root layout stamps data-theme on <html> before first paint.
+   ========================================================================== */
+:root {
+  --surface: #f6f6f6;
+  --panel: #ffffff;
+  --panel-subtle: #f7f7f7;
+  --panel-hover: #f1f1f1;
+  --line: #e6e6e6;
+  --line-strong: #d0d0d0;
+  --fg: #1c1c1c;
+  --fg-heading: #0d0d0d;
+  --muted: #707070;
+  --accent: #10b981;
+  --accent-soft: #e8f7f0;
+  --accent-border: rgba(16, 185, 129, 0.34);
+  --selected: #f0f0f0;
+  --selected-border: #d4d4d4;
+  --selected-bar: #111111;
+  --solid: #111111;
+  --solid-hover: #262626;
+  --solid-fg: #ffffff;
+  --danger: #b91c1c;
+  --danger-soft: #fef2f2;
+  --danger-border: #fecaca;
+  --warn: #92400e;
+  --warn-soft: #fffbeb;
+  --warn-border: #fde68a;
+  --shadow-panel: 0 2px 6px rgba(0,0,0,.04), 0 1px 2px rgba(0,0,0,.02);
+  --shadow-raised: 0 12px 36px rgba(0,0,0,.06), 0 1px 3px rgba(0,0,0,.04);
+}
+
+html[data-theme="dark"] {
+  --surface: #0c0c0c;
+  --panel: #151515;
+  --panel-subtle: #191919;
+  --panel-hover: #242424;
+  --line: #282828;
+  --line-strong: #363636;
+  --fg: #f4f4f4;
+  --fg-heading: #ffffff;
+  --muted: #a0a0a0;
+  --accent: #34d399;
+  --accent-soft: rgba(16, 185, 129, 0.14);
+  --accent-border: rgba(16, 185, 129, 0.40);
+  --selected: rgba(255, 255, 255, 0.07);
+  --selected-border: rgba(255, 255, 255, 0.18);
+  --selected-bar: #f5f5f5;
+  --solid: #f5f5f5;
+  --solid-hover: #ffffff;
+  --solid-fg: #0c0c0c;
+  --danger: #f87171;
+  --danger-soft: rgba(239, 68, 68, 0.12);
+  --danger-border: rgba(239, 68, 68, 0.25);
+  --warn: #fbbf24;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(245, 158, 11, 0.25);
+  --shadow-panel: 0 2px 6px rgba(0,0,0,.5);
+  --shadow-raised: 0 18px 55px rgba(0,0,0,.38);
+}
+
+/* data-theme lives on <html> so the bootstrap script can set it before paint,
+   but color-scheme is applied here: the landing must stay light regardless. */
+.workspace { color-scheme: light; }
+html[data-theme="dark"] .workspace { color-scheme: dark; }
+
+.workspace ::-webkit-scrollbar { width: 6px; height: 6px; }
+.workspace ::-webkit-scrollbar-track { background: transparent; }
+.workspace ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
+
+/* The theme button carries both icons; which one shows is a function of the
+   attribute alone, so the control needs no React state to stay correct. */
+.theme-toggle .icon-moon { display: none; }
+html[data-theme="light"] .theme-toggle .icon-sun { display: none; }
+html[data-theme="light"] .theme-toggle .icon-moon { display: block; }

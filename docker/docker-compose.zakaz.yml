@@ -1,0 +1,46 @@
+# ZAKAZ_SUBPATH_DEPLOYMENT_V1
+#
+# Site-specific overlay for running this stack on a server that already has
+# other services bound to the default ports (8000, 3000, 5432, 6379) and is
+# under real memory pressure. Use together with the base + prod files:
+#
+#   docker compose \
+#     -f docker/docker-compose.yml \
+#     -f docker/docker-compose.prod.yml \
+#     -f docker/docker-compose.zakaz.yml \
+#     up -d --build
+#
+# Notes:
+#   - postgres/redis already have their host port mappings removed by
+#     docker-compose.prod.yml (ports: !reset []) — nginx never talks to
+#     them directly, only backend/frontend do, over the internal Docker
+#     network, so no host port is needed for either.
+#   - backend/frontend `ports` use `!override` (not a plain list), because
+#     Compose merges list-type properties across -f files by default —
+#     without !override, the base compose.yml's 0.0.0.0:8000/0.0.0.0:3000
+#     mappings stay in effect ALONGSIDE the new 127.0.0.1-only ones,
+#     instead of being replaced by them. Confirmed this matters: a plain
+#     list here left both the old and new port mappings active
+#     simultaneously in `docker compose config` output.
+#   - backend/frontend are bound to 127.0.0.1 only (not 0.0.0.0), matching
+#     how the rest of this server's services are set up — nginx is the only
+#     thing that should reach them.
+#   - backend runs with 1 worker instead of prod.yml's default 4, because
+#     this server has very little free RAM (confirmed via `free -h` before
+#     deploying: ~1.0Gi available, swap already ~50% used). Revisit this
+#     once real usage patterns are known; 1 worker only handles concurrency
+#     via async I/O, not parallel CPU-bound work.
+#   - frontend's healthcheck is overridden from the base compose.yml's
+#     `http://127.0.0.1:3000/` to `.../zakaz` — with basePath="/zakaz" set
+#     (via apply_zakaz_code_patches.py), Next.js only serves content under
+#     /zakaz/*; a bare `/` 404s, which was marking the container
+#     "unhealthy" even though the app itself was working correctly.
+services:
+  backend:
+    ports: !override ["127.0.0.1:8300:8000"]
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+
+  frontend:
+    ports: !override ["127.0.0.1:3006:3000"]
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:3000/zakaz"]

@@ -1,0 +1,85 @@
+"""Org-wide autopilot settings: the ceiling every stage's own configuration sits under.
+
+A stage decides *whether* it drives a conversation; these settings decide whether the
+autopilot may act on the organization's behalf at all right now -- the master switch,
+the hours it may write first, and how far apart its own outbound messages must land.
+Stored in ``Organization.settings["autopilot"]`` rather than a dedicated table: there
+is exactly one of these per tenant, and it changes by hand, not by migration.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+SETTINGS_KEY = "autopilot"
+
+
+class AutopilotOrgSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: What the business is and what it is trying to sell, in the owner's own
+    #: words. Every stage's own goal and strategy still decide what a given
+    #: conversation is trying to accomplish -- this is the identity and offer
+    #: underneath all of them, given the same weight in every prompt the
+    #: autopilot writes from (first contact, reminder, or a live reply), not a
+    #: single stage's private context.
+    business_context: str = Field(default="", max_length=4000)
+
+    #: Kill switch for every autonomous action -- reactive replies and proactive
+    #: sends alike. Off means the AI does nothing anywhere in the organization,
+    #: whatever an individual stage is configured to do.
+    ai_enabled: bool = True
+
+    #: Local hours the autopilot may write first (proactive: initial contact,
+    #: reminders). Does not gate replying to a client who is actively messaging --
+    #: silencing a reply to someone chatting at 21:00 is not what this is for.
+    #: Defaults to no restriction: an owner opts into a window explicitly rather
+    #: than every new tenant silently inheriting one nobody chose.
+    active_hours: tuple[int, int] | None = None
+
+    #: Random pause range between two successive autonomous (AI-initiated) sends
+    #: for this organization, in minutes. This is what keeps a fresh import of
+    #: hundreds of contacts from going out as one burst -- WhatsApp's own
+    #: anti-spam heuristics react to volume and cadence, not just message content.
+    send_pause_min_minutes: int = Field(default=20, ge=0, le=1440)
+    send_pause_max_minutes: int = Field(default=30, ge=0, le=1440)
+
+    #: When on, the engine writes nothing on its own: every first contact and
+    #: reminder is held as an AutopilotDraft for a human to review, edit-by-send-
+    #: as-is-or-reject. Off means the current behaviour -- the autopilot sends
+    #: directly, which is what "writes first" means the rest of the time.
+    drafts_only: bool = False
+
+    @model_validator(mode="after")
+    def _check(self) -> AutopilotOrgSettings:
+        if self.send_pause_max_minutes < self.send_pause_min_minutes:
+            raise ValueError("send_pause_max_minutes must be >= send_pause_min_minutes")
+        if self.active_hours is not None:
+            start, end = self.active_hours
+            if not (0 <= start <= 23 and 0 <= end <= 23):
+                raise ValueError("active_hours must be within 0..23")
+        return self
+
+
+def read_autopilot_settings(organization_settings: dict[str, Any] | None) -> AutopilotOrgSettings:
+    """Fail closed to the safe defaults on any corruption, the same way a stage's
+    own config fails closed -- a malformed blob must silence the autopilot, not
+    crash every turn and every scan that reads it."""
+    raw = (organization_settings or {}).get(SETTINGS_KEY)
+    if not isinstance(raw, dict):
+        return AutopilotOrgSettings()
+    try:
+        return AutopilotOrgSettings.model_validate(raw)
+    except ValueError:
+        return AutopilotOrgSettings()
+
+
+def write_autopilot_settings(
+    organization_settings: dict[str, Any] | None, config: AutopilotOrgSettings
+) -> dict[str, Any]:
+    """Merge into ``settings``, preserving unrelated keys. Returns a new dict --
+    callers must assign it back (``organization.settings = ...``) rather than
+    mutate in place, so SQLAlchemy actually sees the column changed."""
+    return {**(organization_settings or {}), SETTINGS_KEY: config.model_dump(mode="json")}

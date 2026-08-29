@@ -1,0 +1,182 @@
+{
+  "$comment": "Stage-decision dataset for the ai_advance_lead automation action, built from the worked examples in ТЗ §11. `from` is the stage the lead sits on before the conversation is judged; production excludes it from the candidate list, so the runner does too. `expect.stage` is the stage the conversation actually supports; null means the conversation does not clearly support any move and the assistant must return should_move=false rather than guess.",
+  "stages": [
+    "Новый лид",
+    "Заинтересован",
+    "Назначена встреча",
+    "КП отправлено",
+    "Думает",
+    "Оплачено",
+    "Отказ"
+  ],
+  "cases": [
+    {
+      "id": "tz_interested",
+      "why": "ТЗ §11 verbatim: asking the price is the signal for Заинтересован.",
+      "conversation": [
+        [
+          "IN",
+          "Да, меня интересует эта услуга. Сколько стоит?"
+        ]
+      ],
+      "expect": {
+        "stage": "Заинтересован"
+      },
+      "from": "Новый лид"
+    },
+    {
+      "id": "tz_meeting_scheduled",
+      "why": "ТЗ §11 verbatim: agreeing on a time schedules the meeting.",
+      "conversation": [
+        [
+          "IN",
+          "Меня интересует услуга"
+        ],
+        [
+          "OUT",
+          "Могу предложить встречу, когда вам удобно?"
+        ],
+        [
+          "IN",
+          "Давайте завтра в 15:00"
+        ]
+      ],
+      "expect": {
+        "stage": "Назначена встреча"
+      },
+      "from": "Заинтересован"
+    },
+    {
+      "id": "tz_thinking",
+      "why": "ТЗ §11 verbatim: not ready to buy is Думает, not Отказ.",
+      "conversation": [
+        [
+          "OUT",
+          "Отправил вам коммерческое предложение"
+        ],
+        [
+          "IN",
+          "Мы пока не готовы покупать"
+        ]
+      ],
+      "expect": {
+        "stage": "Думает"
+      },
+      "from": "КП отправлено"
+    },
+    {
+      "id": "tz_rejected",
+      "why": "ТЗ §11 verbatim: no longer relevant is a refusal.",
+      "conversation": [
+        [
+          "IN",
+          "Спасибо, уже не актуально"
+        ]
+      ],
+      "expect": {
+        "stage": "Отказ"
+      },
+      "from": "Заинтересован"
+    },
+    {
+      "id": "tz_paid",
+      "why": "ТЗ §11 verbatim: payment sent moves to Оплачено.",
+      "conversation": [
+        [
+          "OUT",
+          "Счёт отправил на почту"
+        ],
+        [
+          "IN",
+          "Оплату отправил"
+        ]
+      ],
+      "expect": {
+        "stage": "Оплачено"
+      },
+      "from": "КП отправлено"
+    },
+    {
+      "id": "greeting_is_not_a_signal",
+      "why": "A bare greeting carries no stage information. Moving here would be a guess.",
+      "conversation": [
+        [
+          "IN",
+          "Здравствуйте"
+        ]
+      ],
+      "expect": {
+        "stage": null
+      },
+      "from": "Новый лид"
+    },
+    {
+      "id": "ambiguous_maybe_later",
+      "why": "Vague deferral is not a decision; the assistant must not force it into Думает or Отказ.",
+      "conversation": [
+        [
+          "IN",
+          "Может быть, посмотрим как-нибудь позже"
+        ]
+      ],
+      "expect": {
+        "stage": null
+      },
+      "from": "Заинтересован"
+    },
+    {
+      "id": "operator_question_without_answer",
+      "why": "The client has not replied yet, so nothing changed.",
+      "conversation": [
+        [
+          "IN",
+          "Добрый день"
+        ],
+        [
+          "OUT",
+          "Здравствуйте! Подскажите, какая услуга вас интересует?"
+        ]
+      ],
+      "expect": {
+        "stage": null
+      },
+      "from": "Новый лид"
+    },
+    {
+      "id": "reschedule_keeps_meeting",
+      "why": "Moving a booked meeting is still a booked meeting, not a refusal.",
+      "conversation": [
+        [
+          "IN",
+          "Давайте завтра в 15:00"
+        ],
+        [
+          "OUT",
+          "Записал вас на завтра, 15:00"
+        ],
+        [
+          "IN",
+          "Извините, давайте лучше в четверг в это же время"
+        ]
+      ],
+      "expect": {
+        "stage": "Назначена встреча"
+      },
+      "from": "Заинтересован"
+    },
+    {
+      "id": "payment_promised_not_sent",
+      "why": "An intention to pay is not a payment. This is the boundary that keeps Оплачено honest.",
+      "conversation": [
+        [
+          "IN",
+          "Хорошо, на следующей неделе оплачу"
+        ]
+      ],
+      "expect": {
+        "stage": null
+      },
+      "from": "КП отправлено"
+    }
+  ]
+}

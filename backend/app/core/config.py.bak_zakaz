@@ -1,0 +1,70 @@
+from functools import lru_cache
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+INSECURE_JWT_SECRETS = {
+    "development-secret-change-me-123456",
+    "local-development-secret-change-before-production-1234",
+    "replace-with-at-least-32-random-characters",
+}
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=(".env", "../.env"), extra="ignore")
+
+    app_env: str = "development"
+    app_name: str = "Universal AI CRM"
+    api_prefix: str = "/api/v1"
+    database_url: str = "postgresql+asyncpg://crm:crm@localhost:5432/crm"
+    redis_url: str = "redis://localhost:6379/0"
+    jwt_secret: str = Field(min_length=32, default="development-secret-change-me-123456")
+    jwt_algorithm: str = "HS256"
+    jwt_issuer: str = "universal-ai-crm"
+    jwt_audience: str = "universal-ai-crm-api"
+    access_token_minutes: int = 30
+    refresh_token_days: int = 14
+    openai_api_key: str | None = None
+    gemini_api_key: str | None = None
+    #: Which LLM backend answers. "auto" prefers OpenAI when its key is present, because
+    #: each backend needs its own model name and only the configured one is meaningful.
+    ai_provider: str = "auto"
+    #: Gemini model name. Kept separate from `openai_model`: sending either name to the
+    #: other vendor is an immediate 4xx.
+    ai_model: str = "gemini-1.5-flash"
+    openai_model: str = "gpt-4o-mini"
+    openai_timeout_seconds: int = 45
+    cors_origins: str = "http://localhost:3000"
+    hitl_ttl_seconds: int = 900
+    ai_clarification_ttl_seconds: int = 1800
+    ai_min_confidence: float = 0.55
+    outbox_relay_seconds: int = 10
+    automation_poll_seconds: int = 15
+    autonomy_confidence_threshold: float = 0.90
+    log_level: str = "INFO"
+
+    @property
+    def resolved_ai_provider(self) -> str:
+        """The backend a call will actually go to, with "auto" already decided."""
+        choice = self.ai_provider.strip().lower()
+        if choice in {"openai", "gemini"}:
+            return choice
+        return "openai" if self.openai_api_key else "gemini"
+
+    @model_validator(mode="after")
+    def production_secrets_must_be_explicit(self) -> "Settings":
+        if self.app_env.lower() == "production" and self.jwt_secret in INSECURE_JWT_SECRETS:
+            raise ValueError("JWT_SECRET must be explicitly configured in production")
+        return self
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

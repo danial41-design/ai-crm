@@ -1,0 +1,351 @@
+"""One autopilot turn: an inbound message in, at most one outbound reply out.
+
+Mirrors the shape the rest of this codebase already uses for background work
+(``automations.service.run_execution``): each side effect is its own domain-service
+call that commits on its own, so a failure part-way is reported honestly through the
+returned :class:`TurnOutcome` rather than silently retried into duplicates. The
+outer relay retries the whole turn on failure -- see ``engine.relay`` -- which is
+safe because every step here is itself idempotent or checked before it acts.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.context import ActorContext
+from app.models import Contact, Lead, LeadAutopilotState, Message, Organization, PipelineStage
+from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
+from app.modules.engine import activity, facts
+from app.modules.engine.history import recent_history
+from app.modules.engine.llm import allowed_triggers, build_instructions, generate_turn
+from app.modules.engine.templates import render_template
+from app.modules.integrations.service import require_waha
+from app.modules.knowledge.retrieval import search as search_materials
+from app.modules.leads.schemas import LeadMove
+from app.modules.leads.service import move_lead
+from app.modules.messages.schemas import DIRECTION_IN, MessageSend
+from app.modules.messages.service import send_message
+from app.modules.organizations.schemas import read_autopilot_settings
+from app.modules.outreach.service import send_client_message
+from app.modules.pipelines.stage_config import SAFETY_TRIGGERS, FactScope, read_stage_config
+from app.shared.audit import add_audit
+from app.shared.time import utcnow
+
+SOURCE = "AI_AUTOPILOT"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnOutcome:
+    status: str  # "handled" | "skipped"
+    reason: str = ""
+    trigger: str = ""
+    reply_sent: bool = False
+    stage_moved: bool = False
+
+
+async def _load_or_reset_state(
+    session: AsyncSession, organization_id: UUID, lead: Lead
+) -> LeadAutopilotState:
+    state = (
+        await session.execute(
+            select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead.id)
+        )
+    ).scalar_one_or_none()
+    if state is None:
+        state = LeadAutopilotState(
+            organization_id=organization_id,
+            lead_id=lead.id,
+            stage_id=lead.stage_id,
+            # Set here rather than left to the columns' `default=`: those are applied
+            # by the INSERT, and this session does not autoflush (see
+            # app.core.database.SessionLocal), so the caller would otherwise read
+            # None off a pending row on the first turn of every lead.
+            asked_question_keys=[],
+            touches_sent=0,
+        )
+        session.add(state)
+    elif state.stage_id != lead.stage_id:
+        # A new stage is a new conversation goal: nothing already asked here
+        # carries over, and the follow-up counter starts fresh.
+        state.stage_id = lead.stage_id
+        state.asked_question_keys = []
+        state.touches_sent = 0
+    return state
+
+
+async def _next_stage(
+    session: AsyncSession, organization_id: UUID, current: PipelineStage, target_name: str | None
+) -> PipelineStage | None:
+    stmt = select(PipelineStage).where(
+        PipelineStage.organization_id == organization_id,
+        PipelineStage.pipeline_id == current.pipeline_id,
+    )
+    if target_name:
+        candidates = list((await session.execute(stmt)).scalars())
+        return next(
+            (s for s in candidates if s.name.strip().casefold() == target_name.strip().casefold()),
+            None,
+        )
+    candidates = sorted(
+        (await session.execute(stmt)).scalars(), key=lambda stage: stage.position
+    )
+    return next((s for s in candidates if s.position > current.position), None)
+
+
+async def run_turn(
+    session: AsyncSession, organization_id: UUID, lead_id: UUID, source_message_id: UUID
+) -> TurnOutcome:
+    lead = await session.get(Lead, lead_id)
+    if lead is None or lead.organization_id != organization_id:
+        return TurnOutcome("skipped", "lead not found")
+    if lead.ai_paused:
+        return TurnOutcome("skipped", "lead is paused")
+    if lead.status != "OPEN":
+        return TurnOutcome("skipped", "lead is not open")
+    if lead.contact_id is None:
+        return TurnOutcome("skipped", "lead has no contact to reply to")
+
+    incoming = await session.get(Message, source_message_id)
+    if incoming is None or incoming.direction != DIRECTION_IN:
+        return TurnOutcome("skipped", "source message is missing or not inbound")
+
+    stage = await session.get(PipelineStage, lead.stage_id)
+    if stage is None:
+        return TurnOutcome("skipped", "stage not found")
+    config = read_stage_config(stage.settings)
+    if not config.ai_enabled:
+        return TurnOutcome("skipped", "stage autopilot is disabled")
+
+    organization = await session.get(Organization, organization_id)
+    if organization is None:
+        return TurnOutcome("skipped", "autopilot disabled for organization")
+    org_settings = read_autopilot_settings(organization.settings)
+    if not org_settings.ai_enabled:
+        # The org-wide switch is a hard kill for every autonomous action, reactive
+        # replies included -- flipping it off must not leave clients mid-conversation
+        # getting answers a stage's own toggle alone would still allow.
+        return TurnOutcome("skipped", "autopilot disabled for organization")
+
+    try:
+        integration, _waha_config, _api_key = await require_waha(session, organization_id)
+    except HTTPException:
+        return TurnOutcome("skipped", "no WhatsApp channel connected")
+    membership_id = (integration.config or {}).get("connected_by_membership_id")
+    try:
+        actor: ActorContext = await resolve_principal(
+            session, organization_id, UUID(str(membership_id)) if membership_id else None
+        )
+    except PrincipalUnavailable as exc:
+        return TurnOutcome("skipped", f"principal unavailable: {exc}")
+
+    contact = await session.get(Contact, lead.contact_id)
+    if contact is None:
+        return TurnOutcome("skipped", "contact not found")
+
+    state = await _load_or_reset_state(session, organization_id, lead)
+    known = await facts.load(session, organization_id, contact_id=lead.contact_id, lead_id=lead.id)
+    history = await recent_history(session, organization_id, contact.id, exclude=source_message_id)
+
+    # Determined from facts known *before* this message, so the prompt can ask the
+    # model to weave the question in naturally alongside answering whatever the
+    # client actually wrote -- rather than the old behaviour of silently discarding
+    # the model's reply and substituting the static question text outright.
+    pending = facts.next_question(config, known, state.asked_question_keys)
+    # Decided before the model runs, from the client's own words, so the prompt can
+    # tell it definitively whether a file will actually go out -- otherwise the
+    # model has no way to know and can promise a video "again" that never attaches,
+    # since nothing here ever acted on the mere trigger classification.
+    material_matches = await search_materials(
+        session, organization_id, incoming.body, contact_id=contact.id, limit=1
+    )
+    material = next(
+        (item for item in material_matches if item.sendable and not item.already_sent), None
+    )
+    instructions_text = build_instructions(
+        config,
+        allowed_triggers(config),
+        org_settings.business_context,
+        pending.question if pending else None,
+        material.title if material else None,
+    )
+    llm_result = await generate_turn(
+        config=config,
+        known_facts=known,
+        history=history,
+        incoming_text=incoming.body,
+        contact_name=contact.first_name,
+        business_context=org_settings.business_context,
+        timezone_name=organization.timezone,
+        pending_question=pending.question if pending else None,
+        available_material=material.title if material else None,
+    )
+    if llm_result is None:
+        await session.commit()  # persist the state reset/creation even without a reply
+        return TurnOutcome("skipped", "no AI provider configured")
+
+    for extracted in llm_result.facts:
+        await facts.upsert(
+            session,
+            organization_id,
+            contact_id=lead.contact_id,
+            lead_id=lead.id,
+            fact=facts.LearnedFact(
+                scope=FactScope(extracted.scope),
+                key=extracted.key,
+                value=extracted.value,
+                confidence=extracted.confidence,
+                source=extracted.source,
+            ),
+        )
+    if llm_result.facts:
+        known = await facts.load(
+            session, organization_id, contact_id=lead.contact_id, lead_id=lead.id
+        )
+
+    trigger = llm_result.trigger
+    rule = config.scenario_for(trigger)
+    # A safety trigger ends the conversation whether or not this stage declared a rule
+    # for it -- which is what SAFETY_TRIGGERS documents. Relying on the rule alone meant
+    # a stage that simply never configured one kept selling to someone who had just
+    # refused, and advanced their card besides.
+    stop_conversation = trigger in SAFETY_TRIGGERS or (
+        rule is not None and rule.action.value in {"stop", "reply_stop", "handoff"}
+    )
+
+    conditions = [f"Классификация входящего сообщения: «{trigger}»"]
+    reply_text: str | None = None
+    # Only set for the two branches where the model's own free text is what gets
+    # sent -- a safety stop or a fixed template are not the model deciding to hand
+    # out a file, so an incidentally-matched material is not attached there.
+    attach_material = False
+    if stop_conversation:
+        conditions.append("Сработал защитный триггер — диалог остановлен, ИИ поставлен на паузу")
+        if rule is not None and rule.action.value == "reply_stop":
+            reply_text = (rule.instruction or llm_result.reply or "").strip() or None
+    elif rule is not None and rule.action.value == "silent":
+        conditions.append(f"Правило сценария для «{trigger}»: промолчать")
+        reply_text = None
+    else:
+        question = facts.next_question(config, known, state.asked_question_keys)
+        if question is not None:
+            conditions.append(
+                f"Обязательный вопрос этапа вплетён в ответ: «{question.question}»"
+            )
+            # The model was asked to answer the client's actual message first and
+            # work this question in naturally; fall back to the raw question text
+            # only if it somehow returned nothing, so the field still gets asked.
+            reply_text = (llm_result.reply or "").strip() or question.question
+            state.asked_question_keys = [*state.asked_question_keys, question.question_key]
+            attach_material = True
+        elif rule is not None and rule.action.value == "send_template":
+            conditions.append(f"Правило сценария для «{trigger}»: отправить шаблон")
+            reply_text = await render_template(session, organization_id, rule.template, contact)
+        elif rule is None or rule.sends_message:
+            conditions.append(
+                f"Правило сценария для «{trigger}»: свободный ответ ИИ"
+                if rule is not None
+                else f"Нет правила для «{trigger}» — свободный ответ ИИ по стратегии этапа"
+            )
+            reply_text = (llm_result.reply or "").strip() or None
+            attach_material = True
+
+    if material is not None and attach_material:
+        conditions.append(f"Найден и приложен материал «{material.title}» по запросу клиента")
+
+    reply_sent = False
+    if reply_text and material is not None and attach_material:
+        await send_client_message(
+            session,
+            actor,
+            contact_id=contact.id,
+            body=reply_text[:4000],
+            attachment_ids=[material.asset_id],
+            source=SOURCE,
+        )
+        reply_sent = True
+    elif reply_text:
+        await send_message(
+            session,
+            actor,
+            MessageSend(contact_id=contact.id, body=reply_text[:4000]),
+            source=SOURCE,
+        )
+        reply_sent = True
+
+    if stop_conversation:
+        # Refetch: send_message may have expired the session's view of the lead.
+        lead = await session.get(Lead, lead_id)
+        if lead is not None and not lead.ai_paused:
+            lead.ai_paused = True
+            add_audit(
+                session,
+                actor,
+                action="lead.ai_pause",
+                entity_type="lead",
+                entity_id=lead.id,
+                old_values={"ai_paused": False},
+                new_values={"ai_paused": True},
+                reason=f"Autopilot safety stop: {trigger}",
+                source=SOURCE,
+            )
+            await session.commit()
+
+    stage_moved = False
+    # "manual" means a human decides; only "next" is the autopilot's own signal
+    # to advance the card on its own.
+    if not stop_conversation and config.transition.on_complete == "next":
+        ready = not config.transition.require_all_fields or facts.all_required_resolved(
+            config, known
+        )
+        if ready:
+            target = await _next_stage(
+                session, organization_id, stage, config.transition.target_stage
+            )
+            if target is not None and target.id != stage.id:
+                try:
+                    await move_lead(
+                        session,
+                        actor,
+                        lead_id,
+                        LeadMove(
+                            target_pipeline_id=stage.pipeline_id,
+                            target_stage_id=target.id,
+                            reason="Autopilot: stage goal completed",
+                        ),
+                        source=SOURCE,
+                    )
+                    stage_moved = True
+                    conditions.append(
+                        f"Цель этапа достигнута — сделка переведена на этап «{target.name}»"
+                    )
+                except HTTPException:
+                    # The pipeline's FSM does not allow this move; stay put rather
+                    # than fail the whole turn over a configuration gap.
+                    pass
+
+    activity.record(
+        session,
+        actor,
+        action="engine.turn",
+        lead_id=lead_id,
+        phone=contact.phone,
+        stage=stage.name,
+        goal=config.goal,
+        strategy=list(config.strategy_steps),
+        conditions=conditions,
+        instructions=instructions_text,
+        reply=reply_text,
+        outcome="handled" if reply_sent else "no reply",
+        source=SOURCE,
+    )
+    state.last_incoming_at = incoming.occurred_at or utcnow()
+    session.add(state)
+    await session.commit()
+    return TurnOutcome(
+        "handled", trigger=trigger, reply_sent=reply_sent, stage_moved=stage_moved
+    )

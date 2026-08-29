@@ -1,0 +1,59 @@
+services:
+  migrate:
+    build:
+      context: ../backend
+      target: production
+    env_file: ../.env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://crm:crm@postgres:5432/crm}
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: alembic upgrade head
+    restart: "no"
+  backend:
+    restart: unless-stopped
+    # The production image already has app code baked in; only the knowledge-base
+    # volume (shared with worker) still needs to be mounted here.
+    volumes: !override [knowledge_data:/var/lib/crm/knowledge]
+    environment:
+      APP_ENV: production
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    build:
+      context: ../backend
+      target: production
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+  worker:
+    restart: unless-stopped
+    volumes: !override [knowledge_data:/var/lib/crm/knowledge]
+    environment:
+      APP_ENV: production
+    build:
+      context: ../backend
+      target: production
+  beat:
+    restart: unless-stopped
+    volumes: !reset []
+    environment:
+      APP_ENV: production
+    build:
+      context: ../backend
+      target: production
+  frontend:
+    restart: unless-stopped
+    volumes: !reset []
+    build:
+      context: ../frontend
+      target: production
+      # The browser bundle is built, not configured at run time, so the API origin has
+      # to be a build argument. Setting NEXT_PUBLIC_API_URL on the service alone would
+      # leave the shipped bundle pointing at localhost.
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+  postgres:
+    restart: unless-stopped
+    ports: !reset []
+  redis:
+    restart: unless-stopped
+    ports: !reset []

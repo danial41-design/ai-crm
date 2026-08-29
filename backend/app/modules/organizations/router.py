@@ -1,0 +1,28 @@
+from typing import Any
+
+from fastapi import APIRouter
+from sqlalchemy import select
+
+from app.api.deps import ActorDep, SessionDep
+from app.models import Organization
+from app.modules.organizations.schemas import AutopilotOrgSettings
+from app.modules.organizations.service import serialize_current, update_autopilot_settings
+
+router = APIRouter(prefix="/organizations", tags=["organizations"])
+
+
+@router.get("/current")
+async def current_organization(actor: ActorDep, session: SessionDep) -> dict[str, Any]:
+    actor.require("organization.read")
+    org = (
+        await session.execute(select(Organization).where(Organization.id == actor.organization_id))
+    ).scalar_one()
+    return serialize_current(org)
+
+
+@router.put("/current/autopilot")
+async def update_autopilot_settings_route(
+    data: AutopilotOrgSettings, actor: ActorDep, session: SessionDep
+) -> AutopilotOrgSettings:
+    """The organization-wide ceiling every stage's own AI configuration sits under."""
+    return await update_autopilot_settings(session, actor, data)

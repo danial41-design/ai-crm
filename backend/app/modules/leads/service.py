@@ -1,0 +1,639 @@
+from uuid import UUID
+
+from fastapi import HTTPException, status
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import DeclarativeBase
+
+from app.core.context import ActorContext, RecordScope
+from app.models import (
+    Activity,
+    AuditLog,
+    Company,
+    Contact,
+    Lead,
+    Message,
+    OrganizationMembership,
+    Pipeline,
+    PipelineStage,
+    PipelineTransition,
+)
+from app.modules.entities.custom_fields import validate_custom_data
+from app.modules.entities.service import serialize
+from app.modules.leads.schemas import (
+    LeadAIControl,
+    LeadClientCreate,
+    LeadCreate,
+    LeadMove,
+    LeadUpdate,
+)
+from app.modules.outbox.service import emit
+from app.shared.audit import add_audit
+
+
+def lead_event_payload(lead: Lead) -> dict[str, object]:
+    """The tenant-safe shape automation conditions and actions read."""
+    return {
+        "entity_type": "lead",
+        "id": str(lead.id),
+        "title": lead.title,
+        "status": lead.status,
+        "source": lead.source,
+        "pipeline_id": str(lead.pipeline_id),
+        "stage_id": str(lead.stage_id),
+        "estimated_value": float(lead.estimated_value) if lead.estimated_value else None,
+        "currency": lead.currency,
+        "notes": lead.notes,
+        "responsible_membership_id": (
+            str(lead.responsible_membership_id) if lead.responsible_membership_id else None
+        ),
+        "custom_data": lead.custom_data or {},
+        "ai_paused": lead.ai_paused,
+        "version": lead.version,
+    }
+
+
+async def _tenant_exists(
+    session: AsyncSession,
+    model: type[DeclarativeBase],
+    actor: ActorContext,
+    entity_id: UUID | None,
+    *,
+    active_membership: bool = False,
+) -> None:
+    if entity_id is None:
+        return
+    predicates = [
+        model.id == entity_id,  # type: ignore[attr-defined]
+        model.organization_id == actor.tenant.organization_id,  # type: ignore[attr-defined]
+    ]
+    if active_membership:
+        predicates.append(model.status == "ACTIVE")  # type: ignore[attr-defined]
+    found = (
+        await session.execute(select(model.id).where(*predicates))  # type: ignore[attr-defined]
+    ).scalar_one_or_none()
+    if not found:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"Invalid {model.__name__.lower()} reference"
+        )
+
+
+#: What one board request may load. The pipeline board shows every client at once
+#: -- an imported book of contacts is exactly the case this exists for -- so the
+#: cap has to clear a real client list, not a demo one. It is still a cap: past
+#: this the answer is a filtered query, not a heavier page.
+MAX_LEADS_PER_QUERY = 2000
+
+#: What a tool answering in a chat message reads. A model summarising leads does
+#: not become more useful past this, and every row costs context.
+AI_LEAD_QUERY_LIMIT = 200
+
+
+async def list_leads(
+    session: AsyncSession,
+    actor: ActorContext,
+    query: str | None = None,
+    limit: int = MAX_LEADS_PER_QUERY,
+) -> list[Lead]:
+    actor.require("leads.read")
+    stmt = select(Lead).where(Lead.organization_id == actor.tenant.organization_id)
+    if actor.record_scope == RecordScope.ASSIGNED:
+        stmt = stmt.where(Lead.responsible_membership_id == actor.membership_id)
+    if query:
+        stmt = stmt.where(
+            or_(
+                Lead.title.ilike(f"%{query}%"),
+                Lead.source.ilike(f"%{query}%"),
+                Lead.notes.ilike(f"%{query}%"),
+            )
+        )
+    capped = max(1, min(int(limit), MAX_LEADS_PER_QUERY))
+    return list(
+        (await session.execute(stmt.order_by(Lead.created_at.desc()).limit(capped))).scalars()
+    )
+
+
+async def get_lead(
+    session: AsyncSession,
+    actor: ActorContext,
+    lead_id: UUID,
+    permission: str = "leads.read",
+    *,
+    for_update: bool = False,
+) -> Lead:
+    actor.require(permission)
+    stmt = select(Lead).where(
+        Lead.id == lead_id, Lead.organization_id == actor.tenant.organization_id
+    )
+    if actor.record_scope == RecordScope.ASSIGNED:
+        stmt = stmt.where(Lead.responsible_membership_id == actor.membership_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    lead = (await session.execute(stmt)).scalar_one_or_none()
+    if not lead:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Lead not found")
+    return lead
+
+
+async def _validate_stage(
+    session: AsyncSession, actor: ActorContext, pipeline_id: UUID, stage_id: UUID
+) -> PipelineStage:
+    pipeline = (
+        await session.execute(
+            select(Pipeline).where(
+                Pipeline.id == pipeline_id,
+                Pipeline.organization_id == actor.organization_id,
+                Pipeline.entity_type == "lead",
+            )
+        )
+    ).scalar_one_or_none()
+    stage = (
+        await session.execute(
+            select(PipelineStage).where(
+                PipelineStage.id == stage_id,
+                PipelineStage.organization_id == actor.organization_id,
+                PipelineStage.pipeline_id == pipeline_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not pipeline or not stage:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid pipeline or stage")
+    return stage
+
+
+async def create_lead_in_transaction(
+    session: AsyncSession, actor: ActorContext, data: LeadCreate, source: str = "USER"
+) -> Lead:
+    """Validate and stage a lead, audit row and outbox event without committing.
+
+    Integration flows use this to keep contact, lead and inbound message creation in
+    one transaction. HTTP and tool callers use :func:`create_lead`, which commits it.
+    """
+    actor.require("leads.create")
+    await _validate_stage(session, actor, data.pipeline_id, data.stage_id)
+    await _tenant_exists(session, Contact, actor, data.contact_id)
+    await _tenant_exists(session, Company, actor, data.company_id)
+    payload = data.model_dump()
+    responsible_id = payload.get("responsible_membership_id")
+    if actor.record_scope == RecordScope.ASSIGNED and responsible_id is None:
+        responsible_id = actor.membership_id
+        payload["responsible_membership_id"] = responsible_id
+    if actor.record_scope == RecordScope.ASSIGNED and responsible_id != actor.membership_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Record assignment is outside scope")
+    await _tenant_exists(
+        session, OrganizationMembership, actor, responsible_id, active_membership=True
+    )
+    await validate_custom_data(session, actor.tenant, "lead", payload["custom_data"])
+    lead = Lead(organization_id=actor.tenant.organization_id, **payload)
+    session.add(lead)
+    await session.flush()
+    add_audit(
+        session,
+        actor,
+        action="lead.create",
+        entity_type="lead",
+        entity_id=lead.id,
+        old_values=None,
+        new_values={
+            **data.model_dump(mode="json"),
+            "responsible_membership_id": str(responsible_id) if responsible_id else None,
+        },
+        reason="Created lead",
+        source=source,
+    )
+    emit(
+        session,
+        actor,
+        event_type="lead.created",
+        aggregate_type="lead",
+        aggregate_id=lead.id,
+        payload=lead_event_payload(lead),
+        source=source,
+    )
+    return lead
+
+
+async def get_lead_workspace(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID
+) -> dict[str, object]:
+    """Return the operator drawer projection without exposing another tenant's rows."""
+    lead = await get_lead(session, actor, lead_id)
+    contact = None
+    if lead.contact_id:
+        contact = (
+            await session.execute(
+                select(Contact).where(
+                    Contact.id == lead.contact_id,
+                    Contact.organization_id == actor.organization_id,
+                )
+            )
+        ).scalar_one_or_none()
+    message_filters = [Message.lead_id == lead.id]
+    if lead.contact_id:
+        message_filters.append(Message.contact_id == lead.contact_id)
+    messages = list(
+        (
+            await session.execute(
+                select(Message)
+                .where(
+                    Message.organization_id == actor.organization_id,
+                    or_(*message_filters),
+                )
+                .order_by(Message.occurred_at.desc())
+                .limit(100)
+            )
+        ).scalars()
+    )
+    messages.reverse()
+    activities = list(
+        (
+            await session.execute(
+                select(Activity)
+                .where(
+                    Activity.organization_id == actor.organization_id,
+                    Activity.entity_type == "lead",
+                    Activity.entity_id == lead.id,
+                )
+                .order_by(Activity.occurred_at.desc())
+                .limit(100)
+            )
+        ).scalars()
+    )
+    audit = list(
+        (
+            await session.execute(
+                select(AuditLog)
+                .where(
+                    AuditLog.organization_id == actor.organization_id,
+                    AuditLog.entity_type == "lead",
+                    AuditLog.entity_id == lead.id,
+                )
+                .order_by(AuditLog.timestamp.desc())
+                .limit(100)
+            )
+        ).scalars()
+    )
+    return {
+        "lead": serialize(lead),
+        "contact": serialize(contact) if contact else None,
+        "messages": [serialize(message) for message in messages],
+        "activities": [serialize(activity) for activity in activities],
+        "audit": [serialize(row) for row in audit],
+    }
+
+
+async def create_lead(
+    session: AsyncSession, actor: ActorContext, data: LeadCreate, source: str = "USER"
+) -> Lead:
+    lead = await create_lead_in_transaction(session, actor, data, source)
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+async def create_client(
+    session: AsyncSession, actor: ActorContext, data: LeadClientCreate, source: str = "USER"
+) -> Lead:
+    """Create the contact and board card in one database transaction."""
+    actor.require("contacts.create")
+    if data.lead.contact_id is not None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "contact_id is not accepted when creating a client",
+        )
+    contact = Contact(
+        organization_id=actor.organization_id,
+        **data.contact.model_dump(),
+        responsible_membership_id=(
+            actor.membership_id if actor.record_scope == RecordScope.ASSIGNED else None
+        ),
+        custom_data={},
+    )
+    session.add(contact)
+    await session.flush()
+    add_audit(
+        session,
+        actor,
+        action="contact.create",
+        entity_type="contact",
+        entity_id=contact.id,
+        old_values=None,
+        new_values=data.contact.model_dump(mode="json"),
+        reason="Created with client card",
+        source=source,
+    )
+    emit(
+        session,
+        actor,
+        event_type="contact.created",
+        aggregate_type="contact",
+        aggregate_id=contact.id,
+        payload={
+            "entity_type": "contact",
+            "id": str(contact.id),
+            "first_name": contact.first_name,
+            "phone": contact.phone,
+            "email": contact.email,
+        },
+        source=source,
+    )
+    lead = await create_lead_in_transaction(
+        session,
+        actor,
+        data.lead.model_copy(update={"contact_id": contact.id}),
+        source,
+    )
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+async def update_lead(
+    session: AsyncSession,
+    actor: ActorContext,
+    lead_id: UUID,
+    data: LeadUpdate,
+    source: str = "USER",
+) -> Lead:
+    lead = await get_lead(session, actor, lead_id, "leads.update", for_update=True)
+    if lead.version != data.expected_version:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Lead changed; refresh before updating")
+    old = {k: getattr(lead, k) for k in data.model_fields_set if k != "expected_version"}
+    changes = data.model_dump(exclude_unset=True, exclude={"expected_version"})
+    if changes.get("title") is None and "title" in changes:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Lead title cannot be null")
+    if changes.get("status") is None and "status" in changes:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Lead status cannot be null")
+    if "responsible_membership_id" in changes:
+        responsible_id = changes["responsible_membership_id"]
+        if actor.record_scope == RecordScope.ASSIGNED and responsible_id != actor.membership_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Record assignment is outside scope")
+        await _tenant_exists(
+            session, OrganizationMembership, actor, responsible_id, active_membership=True
+        )
+    if "contact_id" in changes:
+        await _tenant_exists(session, Contact, actor, changes["contact_id"])
+    if "custom_data" in changes:
+        if changes["custom_data"] is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "custom_data cannot be null")
+        await validate_custom_data(session, actor.tenant, "lead", changes["custom_data"])
+    for key, value in changes.items():
+        setattr(lead, key, value)
+    lead.version += 1
+    add_audit(
+        session,
+        actor,
+        action="lead.update",
+        entity_type="lead",
+        entity_id=lead.id,
+        old_values={k: str(v) if isinstance(v, UUID) else v for k, v in old.items()},
+        new_values=data.model_dump(mode="json", exclude_unset=True, exclude={"expected_version"}),
+        reason="Updated lead",
+        source=source,
+    )
+    emit(
+        session,
+        actor,
+        event_type="lead.updated",
+        aggregate_type="lead",
+        aggregate_id=lead.id,
+        payload={**lead_event_payload(lead), "changed_fields": sorted(changes)},
+        source=source,
+    )
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+async def set_lead_ai_control(
+    session: AsyncSession,
+    actor: ActorContext,
+    lead_id: UUID,
+    data: LeadAIControl,
+    source: str = "USER",
+) -> Lead:
+    """Pause or resume autonomous replies for one lead with optimistic locking."""
+    lead = await get_lead(session, actor, lead_id, "leads.update", for_update=True)
+    if lead.version != data.expected_version:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Lead changed; refresh before updating")
+    old_value = lead.ai_paused
+    lead.ai_paused = data.paused
+    lead.version += 1
+    add_audit(
+        session,
+        actor,
+        action="lead.ai_pause" if data.paused else "lead.ai_resume",
+        entity_type="lead",
+        entity_id=lead.id,
+        old_values={"ai_paused": old_value},
+        new_values={"ai_paused": data.paused},
+        reason=data.reason,
+        source=source,
+    )
+    emit(
+        session,
+        actor,
+        event_type="lead.updated",
+        aggregate_type="lead",
+        aggregate_id=lead.id,
+        payload={**lead_event_payload(lead), "changed_fields": ["ai_paused"]},
+        source=source,
+    )
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+async def move_lead(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID, data: LeadMove, source: str = "USER"
+) -> tuple[Lead, UUID, UUID, UUID]:
+    lead = await get_lead(session, actor, lead_id, "leads.move", for_update=True)
+    if data.expected_version is not None and lead.version != data.expected_version:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Lead changed; request a new preview")
+    await _validate_stage(session, actor, data.target_pipeline_id, data.target_stage_id)
+    transition = (
+        await session.execute(
+            select(PipelineTransition).where(
+                PipelineTransition.organization_id == actor.tenant.organization_id,
+                PipelineTransition.pipeline_id == lead.pipeline_id,
+                PipelineTransition.source_stage_id == lead.stage_id,
+                PipelineTransition.target_stage_id == data.target_stage_id,
+                PipelineTransition.enabled.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if transition is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "FSM_TRANSITION_DENIED")
+    old_pipeline, old_stage = lead.pipeline_id, lead.stage_id
+    lead.pipeline_id, lead.stage_id = data.target_pipeline_id, data.target_stage_id
+    lead.version += 1
+    audit = add_audit(
+        session,
+        actor,
+        action="lead.move",
+        entity_type="lead",
+        entity_id=lead.id,
+        old_values={"pipeline_id": str(old_pipeline), "stage_id": str(old_stage)},
+        new_values={
+            "pipeline_id": str(data.target_pipeline_id),
+            "stage_id": str(data.target_stage_id),
+        },
+        reason=data.reason,
+        source=source,
+    )
+    emit(
+        session,
+        actor,
+        event_type="lead.moved",
+        aggregate_type="lead",
+        aggregate_id=lead.id,
+        payload={
+            **lead_event_payload(lead),
+            "from_pipeline_id": str(old_pipeline),
+            "from_stage_id": str(old_stage),
+            "reason": data.reason,
+        },
+        source=source,
+    )
+    await session.commit()
+    await session.refresh(lead)
+    return lead, old_pipeline, old_stage, audit.id
+
+
+async def delete_lead(
+    session: AsyncSession,
+    actor: ActorContext,
+    lead_id: UUID,
+    *,
+    reason: str,
+    source: str = "USER",
+) -> dict[str, object]:
+    lead = await get_lead(session, actor, lead_id, "leads.delete", for_update=True)
+    add_audit(
+        session,
+        actor,
+        action="lead.delete",
+        entity_type="lead",
+        entity_id=lead.id,
+        old_values={
+            column.name: str(getattr(lead, column.name)) for column in lead.__table__.columns
+        },
+        new_values=None,
+        reason=reason,
+        source=source,
+    )
+    await session.delete(lead)
+    await session.commit()
+    return {"id": str(lead_id), "deleted": True}
+
+
+async def _bulk_leads(
+    session: AsyncSession, actor: ActorContext, lead_ids: list[UUID], permission: str
+) -> list[Lead]:
+    actor.require(permission)
+    stmt = select(Lead).where(
+        Lead.organization_id == actor.organization_id,
+        Lead.id.in_(lead_ids),
+    )
+    if actor.record_scope == RecordScope.ASSIGNED:
+        stmt = stmt.where(Lead.responsible_membership_id == actor.membership_id)
+    leads = list((await session.execute(stmt.with_for_update())).scalars())
+    if len(leads) != len(set(lead_ids)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Bulk selection changed")
+    return leads
+
+
+async def bulk_move_leads(
+    session: AsyncSession,
+    actor: ActorContext,
+    lead_ids: list[UUID],
+    *,
+    target_pipeline_id: UUID,
+    target_stage_id: UUID,
+    reason: str,
+    source: str = "USER",
+) -> dict[str, object]:
+    leads = await _bulk_leads(session, actor, lead_ids, "leads.bulk_move")
+    await _validate_stage(session, actor, target_pipeline_id, target_stage_id)
+    source_stage_ids = {lead.stage_id for lead in leads}
+    transitions = list(
+        (
+            await session.execute(
+                select(PipelineTransition).where(
+                    PipelineTransition.organization_id == actor.organization_id,
+                    PipelineTransition.source_stage_id.in_(source_stage_ids),
+                    PipelineTransition.target_stage_id == target_stage_id,
+                    PipelineTransition.enabled.is_(True),
+                )
+            )
+        ).scalars()
+    )
+    allowed_sources = {transition.source_stage_id for transition in transitions}
+    denied = [lead.id for lead in leads if lead.stage_id not in allowed_sources]
+    if denied:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"FSM_TRANSITION_DENIED for {len(denied)} leads"
+        )
+    for lead in leads:
+        old = {"pipeline_id": str(lead.pipeline_id), "stage_id": str(lead.stage_id)}
+        lead.pipeline_id = target_pipeline_id
+        lead.stage_id = target_stage_id
+        lead.version += 1
+        add_audit(
+            session,
+            actor,
+            action="lead.bulk_move",
+            entity_type="lead",
+            entity_id=lead.id,
+            old_values=old,
+            new_values={
+                "pipeline_id": str(target_pipeline_id),
+                "stage_id": str(target_stage_id),
+            },
+            reason=reason,
+            source=source,
+        )
+    await session.commit()
+    return {"affected_count": len(leads), "lead_ids": [str(lead.id) for lead in leads]}
+
+
+async def bulk_update_leads(
+    session: AsyncSession,
+    actor: ActorContext,
+    lead_ids: list[UUID],
+    *,
+    values: dict[str, object],
+    reason: str,
+    source: str = "USER",
+) -> dict[str, object]:
+    leads = await _bulk_leads(session, actor, lead_ids, "leads.bulk_update")
+    allowed = {"responsible_membership_id", "source", "status"}
+    if not values or set(values) - allowed:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unsafe bulk fields")
+    assignee = values.get("responsible_membership_id")
+    assignee_id = UUID(str(assignee)) if assignee is not None else None
+    if "responsible_membership_id" in values:
+        if actor.record_scope == RecordScope.ASSIGNED and assignee_id != actor.membership_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Record assignment is outside scope")
+        await _tenant_exists(
+            session, OrganizationMembership, actor, assignee_id, active_membership=True
+        )
+    normalized = {**values, "responsible_membership_id": assignee_id} if assignee else values
+    for lead in leads:
+        old = {field: getattr(lead, field) for field in normalized}
+        for field, value in normalized.items():
+            setattr(lead, field, value)
+        lead.version += 1
+        add_audit(
+            session,
+            actor,
+            action="lead.bulk_update",
+            entity_type="lead",
+            entity_id=lead.id,
+            old_values={field: str(value) for field, value in old.items()},
+            new_values={field: str(value) for field, value in normalized.items()},
+            reason=reason,
+            source=source,
+        )
+    await session.commit()
+    return {"affected_count": len(leads), "lead_ids": [str(lead.id) for lead in leads]}

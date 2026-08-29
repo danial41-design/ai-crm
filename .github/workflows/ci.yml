@@ -1,0 +1,95 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: crm
+          POSTGRES_USER: crm
+          POSTGRES_PASSWORD: crm
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U crm -d crm"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    defaults: {run: {working-directory: backend}}
+    env:
+      DATABASE_URL: postgresql+asyncpg://crm:crm@localhost:5432/crm
+      JWT_SECRET: ci-only-secret-with-at-least-32-characters
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install ".[dev]"
+      - run: ruff check app tests alembic
+      - run: mypy app
+      - run: pytest -q
+      - run: alembic upgrade head
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: frontend}}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: {node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install ".[dev]" pip-audit
+        working-directory: backend
+      - run: pip-audit
+        working-directory: backend
+      - name: Explicit security regression suite
+        run: >-
+          pytest -q tests/test_security.py tests/test_security_regressions.py
+          tests/test_identity_tenancy.py tests/test_tenant_services.py
+          tests/test_hitl.py tests/test_registry.py tests/test_worker_automations.py
+        working-directory: backend
+  recovery:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: recovery_source
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d recovery_source"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGPASSWORD: postgres
+      BACKUP_PATH: /tmp/crm-recovery.dump
+    steps:
+      - uses: actions/checkout@v6
+      - run: psql -h localhost -U postgres -d recovery_source -c "CREATE TABLE recovery_probe(id integer primary key); INSERT INTO recovery_probe VALUES (42);"
+      - run: DATABASE_URL=postgresql://postgres:postgres@localhost:5432/recovery_source ./scripts/backup.sh
+      - run: dropdb -h localhost -U postgres recovery_source
+      - run: createdb -h localhost -U postgres recovery_source
+      - run: ALLOW_DESTRUCTIVE_RESTORE=true DATABASE_URL=postgresql://postgres:postgres@localhost:5432/recovery_source ./scripts/restore.sh
+      - run: test "$(psql -h localhost -U postgres -d recovery_source -Atc 'SELECT id FROM recovery_probe')" = "42"
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: cp .env.example .env
+      - run: docker compose -f docker/docker-compose.yml -f docker/docker-compose.prod.yml build backend frontend worker

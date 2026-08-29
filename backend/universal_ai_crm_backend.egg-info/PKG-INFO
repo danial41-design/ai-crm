@@ -1,0 +1,32 @@
+Metadata-Version: 2.4
+Name: universal-ai-crm-backend
+Version: 0.1.0
+Requires-Python: >=3.11
+Requires-Dist: fastapi<1,>=0.116
+Requires-Dist: uvicorn[standard]<1,>=0.35
+Requires-Dist: pydantic<3,>=2.11
+Requires-Dist: pydantic-settings<3,>=2.10
+Requires-Dist: sqlalchemy[asyncio]<3,>=2.0.41
+Requires-Dist: asyncpg<1,>=0.30
+Requires-Dist: alembic<2,>=1.16
+Requires-Dist: pyjwt<3,>=2.10
+Requires-Dist: pwdlib[argon2]<1,>=0.2
+Requires-Dist: redis<7,>=6.2
+Requires-Dist: celery[redis]<6,>=5.5
+Requires-Dist: httpx<1,>=0.28
+Requires-Dist: email-validator<3,>=2.2
+Requires-Dist: orjson<4,>=3.10
+Requires-Dist: structlog<26,>=25.4
+Requires-Dist: langgraph<2,>=1.0.10
+Requires-Dist: openpyxl<4,>=3.1
+Requires-Dist: python-multipart<1,>=0.0.20
+Requires-Dist: pypdf<7,>=5.1
+Requires-Dist: python-docx<2,>=1.1
+Requires-Dist: pillow<12,>=11.0
+Requires-Dist: pytesseract<1,>=0.3.13
+Provides-Extra: dev
+Requires-Dist: pytest<10,>=9.0.3; extra == "dev"
+Requires-Dist: pytest-asyncio<2,>=1.0; extra == "dev"
+Requires-Dist: aiosqlite<1,>=0.21; extra == "dev"
+Requires-Dist: ruff<1,>=0.12; extra == "dev"
+Requires-Dist: mypy<2,>=1.17; extra == "dev"
