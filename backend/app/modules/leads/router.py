@@ -6,21 +6,30 @@ from app.api.deps import ActorDep, SessionDep
 from app.models import Lead
 from app.modules.leads.schemas import (
     LeadAIControl,
+    LeadAttentionControl,
     LeadClientCreate,
     LeadCreate,
     LeadMove,
     LeadOut,
+    LeadTouchEventOut,
+    LeadTouchOut,
+    LeadTouchSchedule,
     LeadUpdate,
     MoveResult,
 )
 from app.modules.leads.service import (
+    clear_lead_attention,
     create_client,
     create_lead,
+    delete_lead,
     get_lead,
     get_lead_workspace,
+    get_lead_touch_plan,
+    list_lead_touch_events,
     list_leads,
     move_lead,
     set_lead_ai_control,
+    set_lead_touch_schedule,
     update_lead,
 )
 
@@ -65,11 +74,42 @@ async def update_route(
     return await update_lead(session, actor, lead_id, data)
 
 
+@router.delete("/{lead_id}")
+async def delete_route(lead_id: UUID, actor: ActorDep, session: SessionDep) -> dict[str, object]:
+    return await delete_lead(session, actor, lead_id, reason="Deleted from client card")
+
+
 @router.post("/{lead_id}/ai-control", response_model=LeadOut)
 async def ai_control_route(
     lead_id: UUID, data: LeadAIControl, actor: ActorDep, session: SessionDep
 ) -> Lead:
     return await set_lead_ai_control(session, actor, lead_id, data)
+
+
+@router.get("/{lead_id}/touch-plan", response_model=LeadTouchOut)
+async def touch_plan_route(lead_id: UUID, actor: ActorDep, session: SessionDep) -> dict[str, object]:
+    return await get_lead_touch_plan(session, actor, lead_id)
+
+
+@router.put("/{lead_id}/touch-plan", response_model=LeadTouchOut)
+async def set_touch_plan_route(
+    lead_id: UUID, data: LeadTouchSchedule, actor: ActorDep, session: SessionDep
+) -> dict[str, object]:
+    return await set_lead_touch_schedule(session, actor, lead_id, data.scheduled_for)
+
+
+@router.get("/{lead_id}/touch-events", response_model=list[LeadTouchEventOut])
+async def touch_events_route(lead_id: UUID, actor: ActorDep, session: SessionDep) -> list[object]:
+    return await list_lead_touch_events(session, actor, lead_id)
+
+
+@router.post("/{lead_id}/attention", response_model=LeadTouchOut)
+async def clear_attention_route(
+    lead_id: UUID, data: LeadAttentionControl, actor: ActorDep, session: SessionDep
+) -> dict[str, object]:
+    if not data.clear:
+        return await get_lead_touch_plan(session, actor, lead_id)
+    return await clear_lead_attention(session, actor, lead_id)
 
 
 @router.post("/{lead_id}/move", response_model=MoveResult)

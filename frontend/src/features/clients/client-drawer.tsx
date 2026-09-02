@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, BotOff, Loader2, MessageSquare, Save, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Bot, BotOff, CalendarClock, Check, Loader2, MessageSquare, Save, Sparkles, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ChannelChips } from "@/components/ui/channel-chips";
@@ -12,6 +12,27 @@ type Tab = "data" | "chat" | "history";
 
 const FIELD =
   "w-full rounded-xl border border-line bg-subtle px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong";
+
+function toLocalDateInput(value: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const offset = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+}
+
+function formatDate(value: string | null): string {
+  if (!value) return "не назначено";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "не назначено" : date.toLocaleString("ru-RU");
+}
+
+function touchLabel(touch: ClientWorkspace["touch"]): string {
+  if (touch.touch_status === "PAUSED") return "AI выключен — касание на паузе";
+  if (touch.touch_status === "RETRY") return `Повторная попытка: ${formatDate(touch.next_attempt_at)}`;
+  if (touch.first_touch_pending) return `В очереди: ${formatDate(touch.next_attempt_at)}`;
+  return `Запланировано: ${formatDate(touch.scheduled_for)}`;
+}
 
 function Field({
   label,
@@ -55,12 +76,16 @@ export function ClientDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [drafting, setDrafting] = useState(false);
+  const [touchAt, setTouchAt] = useState("");
 
   useEffect(() => {
     let active = true;
     api<ClientWorkspace>(`/leads/${leadId}/workspace`)
       .then((result) => {
-        if (active) setWorkspace(result);
+        if (active) {
+          setWorkspace(result);
+          setTouchAt(toLocalDateInput(result.touch?.next_attempt_at ?? result.touch?.scheduled_for));
+        }
       })
       .catch((reason: unknown) => {
         if (active) {
@@ -148,6 +173,55 @@ export function ClientDrawer({
     }
   }
 
+  async function saveTouchSchedule() {
+    if (!workspace || !touchAt || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/leads/${leadId}/touch-plan`, {
+        method: "PUT",
+        body: JSON.stringify({ scheduled_for: new Date(touchAt).toISOString() }),
+      });
+      const next = await api<ClientWorkspace>(`/leads/${leadId}/workspace`);
+      setWorkspace(next);
+      setTouchAt(toLocalDateInput(next.touch?.next_attempt_at ?? next.touch?.scheduled_for));
+      onUpdated();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось назначить касание.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearAttention() {
+    if (!workspace || busy) return;
+    setBusy(true);
+    try {
+      await api(`/leads/${leadId}/attention`, { method: "POST", body: JSON.stringify({ clear: true }) });
+      setWorkspace(await api<ClientWorkspace>(`/leads/${leadId}/workspace`));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось снять отметку.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteLead() {
+    if (!workspace || busy) return;
+    if (!window.confirm(`Удалить карточку «${workspace.lead.title}»? Это действие необратимо.`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/leads/${leadId}`, { method: "DELETE" });
+      onUpdated();
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось удалить карточку.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const contact = workspace?.contact ?? null;
   const tabs: ReadonlyArray<readonly [Tab, string, number | null]> = [
     ["data", "Данные", null],
@@ -230,6 +304,52 @@ export function ClientDrawer({
 
             {workspace && tab === "data" && (
               <form onSubmit={save} className="space-y-3">
+                <section className="rounded-xl border border-line bg-subtle p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[12px] font-bold text-heading">
+                        {workspace.touch.first_touch_pending ? "Первое касание" : "Следующее касание"}
+                      </p>
+                      <p className="mt-1 text-[11px] text-muted">
+                        {touchLabel(workspace.touch)}
+                      </p>
+                    </div>
+                    <CalendarClock size={17} className="shrink-0 text-muted" />
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <input
+                      aria-label="Дата следующего касания"
+                      type="datetime-local"
+                      value={touchAt}
+                      onChange={(event) => setTouchAt(event.target.value)}
+                      className="rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px] text-fg"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || !touchAt}
+                      onClick={() => void saveTouchSchedule()}
+                      className="rounded-lg border border-line px-3 py-1.5 text-[12px] font-semibold hover:bg-hovered disabled:opacity-60"
+                    >
+                      Назначить
+                    </button>
+                  </div>
+                  {workspace.touch.overdue_days > 0 && (
+                    <p className="mt-2 text-[11px] text-warn">
+                      Просрочено на {workspace.touch.overdue_days} дн. Следующая попытка: {formatDate(workspace.touch.next_attempt_at)}.
+                    </p>
+                  )}
+                </section>
+                {workspace.touch.attention_required && (
+                  <section className="flex items-start justify-between gap-3 rounded-xl border border-warn-border bg-warn-soft p-3">
+                    <div className="flex gap-2 text-[12px] text-warn">
+                      <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                      <span><b className="block">Требуется менеджер</b>{workspace.touch.attention_reason || "Нужна проверка лида"}</span>
+                    </div>
+                    <button type="button" disabled={busy} onClick={() => void clearAttention()} className="shrink-0 rounded-lg border border-warn-border px-2 py-1 text-[11px] font-semibold">
+                      <Check size={13} className="mr-1 inline" />Решено
+                    </button>
+                  </section>
+                )}
                 <Field label="Название" name="title" defaultValue={workspace.lead.title} required />
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field
@@ -282,6 +402,15 @@ export function ClientDrawer({
                   >
                     {workspace.lead.ai_paused ? <Bot size={15} /> : <BotOff size={15} />}
                     {workspace.lead.ai_paused ? "Включить AI" : "Остановить AI"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void deleteLead()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-danger-border px-4 py-2 text-[13px] font-semibold text-danger transition-colors hover:bg-danger-soft disabled:opacity-60"
+                  >
+                    <Trash2 size={15} />
+                    Удалить
                   </button>
                 </div>
                 <p className="text-[11px] leading-relaxed text-muted">

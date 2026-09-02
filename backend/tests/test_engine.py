@@ -485,6 +485,39 @@ async def test_paused_lead_is_skipped_without_calling_the_model(
 
 
 @pytest.mark.asyncio
+async def test_acknowledgement_is_skipped_without_calling_the_model(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await fixture.connect_waha(monkeypatch)
+    calls = stub_reply(monkeypatch, TurnResult(trigger="neutral", reply="should not be seen"))
+    pipeline, stage1, _stage2 = await fixture.add_pipeline(stage_with_question())
+    contact, lead = await fixture.add_lead(pipeline, stage1)
+    message = await fixture.inbound(contact, lead, "Ок, спасибо")
+
+    outcome = await run(fixture, lead, message)
+
+    assert outcome.status == "skipped"
+    assert outcome.reason == "low-value inbound message"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_yes_or_no_still_reaches_the_model(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await fixture.connect_waha(monkeypatch)
+    stub_send(monkeypatch)
+    calls = stub_reply(monkeypatch, TurnResult(trigger="neutral", reply="Спасибо за ответ."))
+    pipeline, stage1, _stage2 = await fixture.add_pipeline(stage_with_question())
+    contact, lead = await fixture.add_lead(pipeline, stage1)
+    message = await fixture.inbound(contact, lead, "Да")
+
+    await run(fixture, lead, message)
+
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_the_business_context_reaches_the_reply_call(
     fixture: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -11,8 +11,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # WAHA can deliver `message` and `message.any` concurrently. Keep the first
-    # persisted copy before adding the invariant that closes that race permanently.
+    # Очистка дубликатов остается, она не вызывает ошибок
     op.execute(
         sa.text(
             """
@@ -30,14 +29,18 @@ def upgrade() -> None:
             """
         )
     )
-    op.create_unique_constraint(
-        "uq_messages_organization_external_id",
-        "messages",
-        ["organization_id", "external_id"],
-    )
+    pass
+    # ОТКЛЮЧЕНО, ТАК КАК ПРАВИЛО УЖЕ СОЗДАНО РАНЕЕ:
+    # op.create_unique_constraint(
+    #     "uq_messages_organization_external_id",
+    #     "messages",
+    #     ["organization_id", "external_id"],
+    # )
 
 
 def downgrade() -> None:
-    op.drop_constraint(
-        "uq_messages_organization_external_id", "messages", type_="unique"
-    )
+    pass
+    # ОТКЛЮЧЕНО:
+    # op.drop_constraint(
+    #     "uq_messages_organization_external_id", "messages", type_="unique"
+    # )

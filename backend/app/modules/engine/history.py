@@ -8,13 +8,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models import Message
 from app.shared.time import as_utc, utcnow
 
 #: Deliberately generous: a model that can only see the last few messages cannot
 #: tell "the client just repeated themselves" from "this is new", which is exactly
 #: the failure this limit exists to avoid.
-HISTORY_LIMIT = 30
+HISTORY_LIMIT = 10
 
 
 async def recent_history(
@@ -25,13 +26,14 @@ async def recent_history(
     exclude: UUID | None = None,
     limit: int = HISTORY_LIMIT,
 ) -> list[Message]:
+    capped_limit = max(1, min(limit, settings.autopilot_history_limit))
     stmt = select(Message).where(
         Message.organization_id == organization_id, Message.contact_id == contact_id
     )
     if exclude is not None:
         stmt = stmt.where(Message.id != exclude)
     rows = (
-        await session.execute(stmt.order_by(Message.occurred_at.desc()).limit(limit))
+        await session.execute(stmt.order_by(Message.occurred_at.desc()).limit(capped_limit))
     ).scalars()
     return list(reversed(list(rows)))
 

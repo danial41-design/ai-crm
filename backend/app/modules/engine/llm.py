@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.core.config import settings
 from app.models import Message, SemanticFact
 from app.modules.ai_agent.provider import AIProviderUnavailable, structured_response
 from app.modules.engine.history import current_time_line, format_message_line
@@ -31,27 +32,11 @@ def build_instructions(
     pending_question: str | None = None,
     available_material: str | None = None,
 ) -> str:
-    fields = "\n".join(
-        f"- {item.key} ({item.scope.value}): {item.question}"
-        for item in config.required_fields
-    )
     context_block = (
         f"\n\nWhat this business is and what it offers (authoritative -- this is "
         f"what you are actually selling, follow it over any generic assumption "
         f"about the industry): {business_context}"
         if business_context.strip()
-        else ""
-    )
-    question_block = (
-        f"\n\nThe stage still needs one specific piece of information the client "
-        f'has not given yet: "{pending_question}". Address what the client '
-        "actually wrote first -- if they asked something or seem confused, "
-        "answer that for real, don't ignore it. Only after that, if their "
-        "message did not already answer it, work this question in naturally as "
-        "part of the same reply (you may rephrase it to fit the flow, but keep "
-        "its meaning). If their message already answered it, do not ask it "
-        "again."
-        if pending_question
         else ""
     )
     material_block = (
@@ -77,17 +62,15 @@ def build_instructions(
         "person continuing a natural conversation, not a company announcement.\n\n"
         f"Current stage goal: {config.goal}\n"
         f"Strategy for this stage: {'; '.join(config.strategy_steps) or '(none configured)'}"
-        f"{question_block}{material_block}\n\n"
+        f"{material_block}\n\n"
         "Classify the message with exactly one 'trigger' from this vocabulary: "
         f"{sorted(triggers)}. If truly nothing else fits, use 'neutral'. A trigger "
         "meaning the client refused, asked never to be contacted again, or that this "
         "is the wrong contact MUST be used whenever the message says so, even if it "
         "is impolite to notice -- the business depends on this being reliable.\n\n"
-        "Extract any of these facts the message reveals, each as 'explicit' only "
-        "when the client stated it directly this turn, 'inferred' when you are "
-        "reading between the lines:\n"
-        f"{fields or '(no facts are tracked at this stage)'}\n\n"
-        "Draft a short, natural reply in the same language and register as the "
+        "Extract only useful non-sensitive conversation facts; do not interrogate "
+        "the client to fill a checklist. Never repeat a question that is already "
+        "answered or was recently asked. Draft a short, natural reply in the same language and register as the "
         "client's message, consistent with the stage's goal and strategy -- the way "
         "a real person types on WhatsApp, not the way a company writes an ad. "
         "1-3 short sentences, no bullet lists, no marketing adjectives, no listing "
@@ -128,7 +111,7 @@ def _user_input(
     for message in history:
         lines.append(format_message_line(message, timezone_name))
     lines.append(f"\nNew incoming message from the client:\n{incoming_text}")
-    return "\n".join(lines)
+    return "\n".join(lines)[-settings.autopilot_prompt_chars :]
 
 
 async def generate_turn(

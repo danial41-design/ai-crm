@@ -2,6 +2,7 @@ name: universal-ai-crm
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    platform: linux/amd64
     environment:
       POSTGRES_DB: crm
       POSTGRES_USER: crm

@@ -10,14 +10,13 @@ identically; the extra checks are the touch budget and the quiet-hours window.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -33,9 +32,16 @@ from app.models import (
 from app.modules.ai_agent.provider import AIProviderUnavailable, structured_response
 from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
 from app.modules.engine import activity, facts
+from app.modules.engine import schedule as touch_schedule
 from app.modules.engine.drafts import create_draft
 from app.modules.engine.history import current_time_line, format_message_line, recent_history
 from app.modules.integrations.service import require_waha
+from app.modules.integrations.waha import (
+    WahaConfig,
+    WahaError,
+    check_phone_exists,
+    phone_digits,
+)
 from app.modules.messages.schemas import MessageSend
 from app.modules.messages.service import send_message
 from app.modules.organizations.schemas import read_autopilot_settings
@@ -43,21 +49,14 @@ from app.modules.organizations.service import claim_send_slot, in_active_hours
 from app.modules.outreach.service import already_delivered, send_client_message
 from app.modules.pipelines.stage_config import StageConfig, read_stage_config
 from app.shared import idempotency
+from app.shared.audit import add_audit
 from app.shared.time import as_utc, utcnow
 
 SOURCE = "AI_AUTOPILOT"
 JOB_NAME = "autopilot.touch"
 
-#: The scan query prunes leads whose last activity is more recent than this -- the
-#: cheapest possible delay any stage can configure -- so most of a tenant's open
-#: leads never even reach the per-lead check below.
-MIN_DELAY = timedelta(hours=1)
 BATCH_LIMIT = 200
-# Cap per organization within one batch so a tenant with a large backlog of untouched
-# leads cannot fill the whole LIMIT and starve every other organization out of the
-# scan -- a lead that skips lands back in the same sort position next run, so a
-# starved organization would otherwise never get evaluated at all.
-PER_ORG_BATCH_LIMIT = 50
+PHONE_SEPARATORS = ",;|/\\\n\r"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +69,41 @@ class TouchDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reply: str = Field(min_length=1, max_length=800)
+
+
+def _phone_candidates(*values: str | None) -> list[str]:
+    """Split an imported multi-number field while retaining the source order."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = str(value or "").translate(
+            str.maketrans({char: "," for char in PHONE_SEPARATORS})
+        )
+        for raw in normalized.split(","):
+            digits = phone_digits(raw)
+            if digits and digits not in seen:
+                candidates.append(digits)
+                seen.add(digits)
+    return candidates
+
+
+async def _verify_first_contact_phone(
+    *,
+    config: WahaConfig,
+    api_key: str,
+    contact: Contact,
+) -> tuple[str | None, str | None, list[str]]:
+    """Select the first WhatsApp number and collapse imported alternatives.
+
+    ``None`` means that all supplied numbers were definitely absent from WhatsApp.
+    A WAHA outage raises instead, preserving both the lead and every phone number.
+    """
+    candidates = _phone_candidates(contact.whatsapp, contact.phone)
+    for phone in candidates:
+        chat_id = await check_phone_exists(config, api_key, phone)
+        if chat_id:
+            return chat_id, phone, candidates
+    return None, None, candidates
 
 
 def _instructions(
@@ -206,18 +240,6 @@ def in_quiet_hours(quiet_hours: tuple[int, int] | None, timezone_name: str) -> b
     return local_hour >= start or local_hour < end
 
 
-async def _last_activity(
-    session: AsyncSession, organization_id: UUID, contact_id: UUID
-) -> Any:
-    return (
-        await session.execute(
-            select(func.max(Message.occurred_at)).where(
-                Message.organization_id == organization_id, Message.contact_id == contact_id
-            )
-        )
-    ).scalar_one_or_none()
-
-
 async def _first_contact_attachment(
     session: AsyncSession, organization_id: UUID, contact_id: UUID
 ) -> KnowledgeAsset | None:
@@ -275,64 +297,19 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
     if not in_active_hours(org_settings.active_hours, organization.timezone):
         return TouchOutcome("skipped", "outside organization active hours")
 
-    state = (
-        await session.execute(
-            select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead.id)
-        )
-    ).scalar_one_or_none()
-    last_activity = await _last_activity(session, organization_id, lead.contact_id)
-    no_progress = state is None or state.stage_id != lead.stage_id
-    if no_progress and last_activity is not None:
-        # Progress exists from an earlier stage, or history the state row does not
-        # yet reflect; a touch nudges a conversation that stalled at *this* stage,
-        # not one it inherited sight-unseen.
-        return TouchOutcome("skipped", "no progress recorded for this stage")
-
-    # First contact is defined by there being no real anchor to measure silence
-    # from -- not merely by whether a state row exists. A state row with no
-    # last_touch_at and no message history is not "progress", whatever created
-    # it (a stage change, an interrupted earlier attempt): there is still
-    # nothing to follow up on, so this is still the client's first message.
-    anchor_candidates = [
-        as_utc(value)
-        for value in (last_activity, None if no_progress else state.last_touch_at)  # type: ignore[union-attr]
-        if value is not None
-    ]
-    is_first_contact = not anchor_candidates
-
-    if not is_first_contact:
-        assert state is not None  # narrowed by `no_progress` and the check above
-        if state.touches_sent >= config.touch.max_touches:
-            return TouchOutcome("skipped", "max touches reached")
-        # Silence is measured from whichever is more recent: the last message
-        # either side sent, or the autopilot's own previous touch -- so an
-        # unanswered touch waits a full delay before the next one, rather than
-        # firing again right away.
-        anchor = max(anchor_candidates)
-        if utcnow() - anchor < timedelta(hours=config.touch.delay_hours):
-            return TouchOutcome("skipped", "not due yet")
+    state = await touch_schedule.ensure_state(session, lead, stage)
+    if state.touch_status not in {touch_schedule.PLANNED, touch_schedule.RETRY}:
+        return TouchOutcome("skipped", f"touch is {state.touch_status.lower()}")
+    if state.next_attempt_at is None or as_utc(state.next_attempt_at) > utcnow():
+        return TouchOutcome("skipped", "not due yet")
+    is_first_contact = state.first_touch_at is None
+    if not is_first_contact and state.touches_sent >= config.touch.max_touches:
+        state.next_attempt_at = None
+        await session.commit()
+        return TouchOutcome("skipped", "max touches reached")
 
     if in_quiet_hours(config.touch.quiet_hours, organization.timezone):
         return TouchOutcome("skipped", "quiet hours")
-    if not await claim_send_slot(session, organization):
-        return TouchOutcome("skipped", "organization send pause not elapsed")
-    await session.commit()
-
-    if state is None:
-        state = LeadAutopilotState(
-            organization_id=organization_id,
-            lead_id=lead.id,
-            stage_id=lead.stage_id,
-            asked_question_keys=[],
-            touches_sent=0,
-        )
-        session.add(state)
-        await session.flush()
-    elif state.stage_id != lead.stage_id:
-        state.stage_id = lead.stage_id
-        state.asked_question_keys = []
-        state.touches_sent = 0
-
     # The first message is cold outreach, not a reminder: it does not count
     # against the stage's reminder budget, which is what `max_touches` governs.
     touch_number = 0 if is_first_contact else state.touches_sent + 1
@@ -348,7 +325,7 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
     state_id = state.id
 
     try:
-        integration, _waha_config, _api_key = await require_waha(session, organization_id)
+        integration, waha_config, api_key = await require_waha(session, organization_id)
         membership_id = (integration.config or {}).get("connected_by_membership_id")
         actor = await resolve_principal(
             session, organization_id, UUID(str(membership_id)) if membership_id else None
@@ -356,6 +333,70 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         contact = await session.get(Contact, lead.contact_id)
         if contact is None:
             raise RuntimeError("contact not found")
+        verified_chat_id: str | None = None
+        if is_first_contact:
+            verified_chat_id, selected_phone, candidates = await _verify_first_contact_phone(
+                config=waha_config,
+                api_key=api_key,
+                contact=contact,
+            )
+            if selected_phone is None:
+                add_audit(
+                    session,
+                    actor,
+                    action="lead.delete",
+                    entity_type="lead",
+                    entity_id=lead.id,
+                    old_values={"contact_id": str(contact.id), "phones": candidates},
+                    new_values=None,
+                    reason="No supplied phone number is registered in WhatsApp",
+                    source=SOURCE,
+                )
+                await session.delete(lead)
+                await session.commit()
+                await idempotency.succeed(
+                    session,
+                    claim.entry,
+                    {"status": "deleted", "reason": "no_whatsapp_number"},
+                )
+                return TouchOutcome("skipped", "lead deleted: no WhatsApp-registered phone")
+
+            old_values = {"phone": contact.phone, "whatsapp": contact.whatsapp}
+            if contact.phone != selected_phone:
+                conflicting_contact_id = await session.scalar(
+                    select(Contact.id)
+                    .where(
+                        Contact.organization_id == organization_id,
+                        Contact.phone == selected_phone,
+                        Contact.id != contact.id,
+                    )
+                    .limit(1)
+                )
+                if conflicting_contact_id is None:
+                    contact.phone = selected_phone
+            contact.whatsapp = selected_phone
+            if old_values != {"phone": contact.phone, "whatsapp": contact.whatsapp}:
+                add_audit(
+                    session,
+                    actor,
+                    action="contact.whatsapp_number_selected",
+                    entity_type="contact",
+                    entity_id=contact.id,
+                    old_values=old_values,
+                    new_values={
+                        "phone": contact.phone,
+                        "whatsapp": contact.whatsapp,
+                        "discarded": [phone for phone in candidates if phone != selected_phone],
+                    },
+                    reason="First WhatsApp-reachable number selected before AI outreach",
+                    source=SOURCE,
+                )
+        # Invalid numbers above do not consume a send slot.  Thus the scan can remove
+        # them and continue to the next real client instead of waiting for the pacing
+        # interval that exists solely to protect WhatsApp from outbound bursts.
+        if not await claim_send_slot(session, organization):
+            await idempotency.fail(session, claim_id, "organization send pause not elapsed")
+            return TouchOutcome("skipped", "organization send pause not elapsed")
         known = await facts.load(
             session, organization_id, contact_id=lead.contact_id, lead_id=lead.id
         )
@@ -421,23 +462,36 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
             )
         else:
             await send_message(
-                session, actor, MessageSend(contact_id=contact.id, body=reply[:4000]), source=SOURCE
+                session,
+                actor,
+                MessageSend(contact_id=contact.id, body=reply[:4000]),
+                source=SOURCE,
+                whatsapp_chat_id_override=verified_chat_id,
             )
-    except (HTTPException, PrincipalUnavailable, RuntimeError) as exc:
+    except (HTTPException, PrincipalUnavailable, RuntimeError, WahaError) as exc:
         # Left FAILED, not stuck RUNNING: a transient cause (no channel connected,
         # no AI provider yet) is retried on a later poll rather than blocked forever.
         await session.rollback()
         await idempotency.fail(session, claim_id, str(exc))
+        failed_state = await session.get(LeadAutopilotState, state_id)
+        if failed_state is not None:
+            await touch_schedule.record_failure(session, failed_state, str(exc))
+            await session.commit()
         return TouchOutcome("skipped", str(exc))
 
     # Refetch: send_message may have expired the session's view of these rows.
     state = await session.get(LeadAutopilotState, state_id)
     if state is not None:
-        # The first message establishes the anchor the *next* (real) reminder
-        # counts its delay from; it is not itself one of the budgeted reminders.
-        if not is_first_contact:
-            state.touches_sent = touch_number
-        state.last_touch_at = utcnow()
+        if org_settings.drafts_only:
+            state.touch_status = touch_schedule.WAITING_REVIEW
+            state.next_attempt_at = None
+            touch_schedule.record_event(
+                session, state, "drafted", reason="Касание ожидает подтверждения менеджера"
+            )
+        else:
+            await touch_schedule.schedule_after_success(
+                session, lead, stage, sent_at=utcnow(), source="AI"
+            )
     outcome_status = "drafted" if org_settings.drafts_only else "sent"
     activity.record(
         session,
@@ -459,57 +513,73 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
 
 
 async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str, int]:
-    """Find leads that may be due for a follow-up -- or a first contact -- and
-    attempt one each.
+    """Run a fair, durable queue rather than repeatedly deriving due work from chat.
 
-    Cheap SQL prefilter narrows the candidate set; ``run_touch`` makes the exact,
-    per-stage decision and is safe to call on a lead that turns out not to be due.
-    The join is LEFT, not inner: a lead whose contact has never exchanged a single
-    message has no row in ``last_message`` at all, and that absence is exactly
-    what marks it as eligible for a first contact rather than a reminder.
-
-    The anchor is ``coalesce(last message, the state row's own last_touch_at)``, not
-    the message alone -- in drafts-only mode a "first contact" only ever produces an
-    ``AutopilotDraft``, never a real ``Message``, so a message-only anchor left every
-    drafted lead permanently tied for first priority forever. With a per-organization
-    cap on this query (``PER_ORG_BATCH_LIMIT``) that meant the same handful of leads
-    filled the whole ranked window scan after scan, and the rest of a large backlog
-    was never reached at all -- not merely delayed. Folding in the state row lets a
-    drafted lead's own timestamp age it out of first place, the same anchor
-    ``run_touch`` already uses per-lead below.
+    First contacts are FIFO and get most capacity, but overdue follow-ups always keep
+    a reserved share. This is what prevents a constant import stream from making an
+    existing client invisible for weeks.
     """
-    last_message = (
-        select(Message.contact_id, func.max(Message.occurred_at).label("last_at"))
-        .group_by(Message.contact_id)
-        .subquery()
+    # Lazy backfill gives pre-migration leads a durable plan without a disruptive
+    # one-off job. A bounded slice is enough because this worker repeats frequently.
+    unplanned = list(
+        (
+            await session.execute(
+                select(Lead, PipelineStage)
+                .join(PipelineStage, PipelineStage.id == Lead.stage_id)
+                .outerjoin(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
+                .where(
+                    Lead.status == "OPEN",
+                    Lead.contact_id.is_not(None),
+                    or_(
+                        LeadAutopilotState.id.is_(None),
+                        LeadAutopilotState.scheduled_for.is_(None),
+                    ),
+                )
+                .order_by(Lead.created_at)
+                .limit(limit * 2)
+            )
+        ).all()
     )
-    anchor = func.coalesce(last_message.c.last_at, LeadAutopilotState.last_touch_at)
-    due_order = (anchor.is_not(None), anchor)
-    ranked = (
-        select(
-            Lead.id,
-            Lead.organization_id,
-            func.row_number()
-            .over(partition_by=Lead.organization_id, order_by=due_order)
-            .label("rn"),
-        )
-        .outerjoin(last_message, last_message.c.contact_id == Lead.contact_id)
-        .outerjoin(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
-        .where(
-            Lead.status == "OPEN",
-            Lead.ai_paused.is_(False),
-            Lead.contact_id.is_not(None),
-            (anchor.is_(None)) | (anchor <= utcnow() - MIN_DELAY),
-        )
-        .subquery()
+    for lead, stage in unplanned:
+        await touch_schedule.ensure_state(session, lead, stage)
+    if unplanned:
+        await session.commit()
+
+    due = list(
+        (
+            await session.execute(
+                select(Lead.id, Lead.organization_id, LeadAutopilotState)
+                .join(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
+                .where(
+                    Lead.status == "OPEN",
+                    Lead.ai_paused.is_(False),
+                    Lead.contact_id.is_not(None),
+                    LeadAutopilotState.touch_status.in_([touch_schedule.PLANNED, touch_schedule.RETRY]),
+                    LeadAutopilotState.next_attempt_at.is_not(None),
+                    LeadAutopilotState.next_attempt_at <= utcnow(),
+                )
+                .order_by(LeadAutopilotState.scheduled_for, Lead.id)
+                .limit(limit * 4)
+            )
+        ).all()
     )
-    stmt = (
-        select(ranked.c.id, ranked.c.organization_id)
-        .where(ranked.c.rn <= PER_ORG_BATCH_LIMIT)
-        .order_by(ranked.c.rn, ranked.c.id)
-        .limit(limit)
-    )
-    candidates = (await session.execute(stmt)).all()
+    first = [item for item in due if item[2].first_touch_at is None]
+    followups = [item for item in due if item[2].first_touch_at is not None]
+    # Reserve 20% for old work. When one bucket is empty, the other receives all
+    # available capacity; within either bucket the SQL order is stable FIFO/oldest due.
+    first_quota = min(len(first), max(0, (limit * 4) // 5))
+    follow_quota = min(len(followups), limit - first_quota)
+    selected = first[:first_quota] + followups[:follow_quota]
+    if len(selected) < limit:
+        selected += (first[first_quota:] + followups[follow_quota:])[: limit - len(selected)]
+    selected_ids = {item[0] for item in selected}
+    for _lead_id, _organization_id, state in due:
+        if _lead_id not in selected_ids:
+            await touch_schedule.postpone_for_capacity(session, state)
+    if due and len(selected_ids) != len(due):
+        await session.commit()
+
+    candidates = [(lead_id, organization_id) for lead_id, organization_id, _state in selected]
 
     sent = 0
     drafted = 0

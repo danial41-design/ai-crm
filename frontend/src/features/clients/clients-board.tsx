@@ -134,6 +134,11 @@ function LeadCard({
           {lead.notes || "Без примечания"}
         </span>
       </div>
+      {!lead.ai_paused && (lead.first_touch_pending || lead.next_touch_at) && (
+        <p className="mt-2 truncate text-[10px] text-muted">
+          {lead.first_touch_pending ? "Первое касание" : "Следующее касание"}: {lead.next_touch_at ? new Date(lead.next_touch_at).toLocaleString("ru-RU") : "в очереди"}
+        </p>
+      )}
 
       {/* Revealed on hover where there is a pointer; always present on touch, which
           never fires hover and would otherwise leave these unreachable. */}

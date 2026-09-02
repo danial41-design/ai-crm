@@ -37,6 +37,7 @@ from app.modules.hitl.service import (
 from app.modules.leads.schemas import LeadCreate, LeadMove, LeadUpdate
 from app.modules.leads.service import (
     AI_LEAD_QUERY_LIMIT,
+    bulk_delete_leads,
     bulk_move_leads,
     bulk_update_leads,
     create_lead,
@@ -428,6 +429,14 @@ async def execute_tool(
             actor,
             [UUID(str(value)) for value in args["lead_ids"]],
             values=args["values"],
+            reason=str(args["reason"]),
+            source="AI",
+        )
+    if key == "bulk_delete_leads":
+        return await bulk_delete_leads(
+            session,
+            actor,
+            [UUID(str(value)) for value in args["lead_ids"]],
             reason=str(args["reason"]),
             source="AI",
         )

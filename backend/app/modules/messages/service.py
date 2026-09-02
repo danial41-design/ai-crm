@@ -19,7 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.context import ActorContext, RecordScope
-from app.models import Contact, Integration, Lead, Message, Pipeline
+from app.models import Contact, Integration, Lead, Message, Pipeline, PipelineStage
+from app.modules.engine import schedule as touch_schedule
 from app.modules.entities.service import serialize
 from app.modules.integrations.service import require_waha
 from app.modules.integrations.transcription import transcribe_voice
@@ -348,7 +349,12 @@ def _message_event_payload(
 
 
 async def send_message(
-    session: AsyncSession, actor: ActorContext, data: MessageSend, source: str = "USER"
+    session: AsyncSession,
+    actor: ActorContext,
+    data: MessageSend,
+    source: str = "USER",
+    *,
+    whatsapp_chat_id_override: str | None = None,
 ) -> dict[str, Any]:
     """Deliver one message through the tenant's channel and record what was sent.
 
@@ -377,7 +383,9 @@ async def send_message(
         )
     _integration, config, api_key = await require_waha(session, actor.organization_id)
     try:
-        chat_id = whatsapp_chat_id(contact)
+        chat_id = whatsapp_chat_id_override or whatsapp_chat_id(contact)
+        if whatsapp_chat_id_override and not phone_from_chat_id(whatsapp_chat_id_override):
+            raise WahaError("Refusing an invalid verified WhatsApp chat id")
         external_id = await send_text(config, api_key, chat_id, data.body)
     except WahaError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
@@ -421,6 +429,12 @@ async def send_message(
             payload=_message_event_payload(message, contact, lead),
             source=source,
         )
+        if lead is not None and source != "AI_AUTOPILOT":
+            stage = await session.get(PipelineStage, lead.stage_id)
+            if stage is not None:
+                await touch_schedule.schedule_after_success(
+                    session, lead, stage, source="AI" if source == "AI_AUTOPILOT" else "MANUAL"
+                )
         await session.commit()
     except Exception:
         await session.rollback()

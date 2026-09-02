@@ -44,6 +44,9 @@ export type Lead = {
   status: string;
   custom_data: Record<string, unknown>;
   ai_paused: boolean;
+  next_touch_at: string | null;
+  first_touch_pending: boolean;
+  touch_status: string | null;
   updated_at: string;
   version: number;
 };
@@ -70,6 +73,23 @@ export type ClientWorkspace = {
   }>;
   activities: Array<{ id: string; type: string; payload: Record<string, unknown>; occurred_at: string }>;
   audit: Array<{ id: string; action: string; reason: string | null; timestamp: string }>;
+  touch: LeadTouch;
+};
+
+export type LeadTouch = {
+  first_touch_pending: boolean;
+  first_touch_at: string | null;
+  scheduled_for: string | null;
+  next_attempt_at: string | null;
+  touch_status: string;
+  schedule_source: string;
+  touch_sequence_step: number;
+  retry_count: number;
+  last_touch_at: string | null;
+  last_touch_error: string | null;
+  attention_required: boolean;
+  attention_reason: string | null;
+  overdue_days: number;
 };
 
 export type Stage = {
@@ -139,7 +159,9 @@ export type TransitionRules = {
 
 export type TouchPolicy = {
   enabled: boolean;
+  initial_delay_minutes: number;
   delay_hours: number;
+  sequence_days: number[];
   max_touches: number;
   quiet_hours: [number, number] | null;
   stop_after_max: boolean;

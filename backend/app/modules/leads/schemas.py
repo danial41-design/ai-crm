@@ -64,6 +64,39 @@ class LeadAIControl(BaseModel):
     expected_version: int
 
 
+class LeadTouchSchedule(BaseModel):
+    scheduled_for: datetime
+
+
+class LeadAttentionControl(BaseModel):
+    clear: bool = True
+
+
+class LeadTouchOut(BaseModel):
+    first_touch_pending: bool
+    first_touch_at: datetime | None
+    scheduled_for: datetime | None
+    next_attempt_at: datetime | None
+    touch_status: str
+    schedule_source: str
+    touch_sequence_step: int
+    retry_count: int
+    last_touch_at: datetime | None
+    last_touch_error: str | None
+    attention_required: bool
+    attention_reason: str | None
+    overdue_days: int
+
+
+class LeadTouchEventOut(BaseModel):
+    id: UUID
+    event_type: str
+    scheduled_for: datetime | None
+    next_attempt_at: datetime | None
+    reason: str | None
+    created_at: datetime
+
+
 class LeadOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -80,6 +113,9 @@ class LeadOut(BaseModel):
     notes: str | None
     custom_data: dict[str, Any]
     ai_paused: bool
+    next_touch_at: datetime | None = None
+    first_touch_pending: bool = False
+    touch_status: str | None = None
     #: Drives the board's "no movement for N" pill, so a stalled card is visible.
     updated_at: datetime
     version: int

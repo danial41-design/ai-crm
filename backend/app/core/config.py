@@ -40,9 +40,15 @@ class Settings(BaseSettings):
     #: Kept separate so the cheap model can do the bookkeeping while a stronger one
     #: writes the message a client will actually read.
     ai_summary_model: str = "gpt-4o-mini"
+    #: Routine CSV mapping uses the cheap model; set this explicitly to a stronger
+    #: model only for tenants that need it.
+    ai_import_model: str = "gpt-4o-mini"
     #: Hard ceiling on a generated client message, in tokens. A WhatsApp reply that runs
     #: past this is not truncated politely - it is a prompt that has stopped obeying.
     ai_draft_max_tokens: int = 700
+    #: Bound prompt size and cost for reactive WhatsApp turns.
+    autopilot_history_limit: int = 10
+    autopilot_prompt_chars: int = 2500
     #: Speech-to-text model for inbound WhatsApp voice notes. Separate from
     #: `knowledge_transcribe_model`: that one transcribes uploaded material on a
     #: background worker, this one runs inline on a client's incoming message.
@@ -66,7 +72,7 @@ class Settings(BaseSettings):
     knowledge_storage_dir: str = "./var/knowledge"
     #: Upper bound on one upload. Per-kind limits in modules/knowledge/media.py are
     #: tighter; this is the ceiling nothing may cross whatever its type claims to be.
-    knowledge_max_upload_mb: int = 100
+    knowledge_max_upload_mb: int = 10
     #: Transcribe audio and video on upload. Costs money per file, unlike every other
     #: extractor here, so it is a switch rather than an assumption.
     knowledge_transcribe_media: bool = True

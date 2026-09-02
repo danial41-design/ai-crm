@@ -19,8 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext
 from app.models import Contact, Lead, LeadAutopilotState, Message, Organization, PipelineStage
+from app.modules.ai_agent.message_gate import is_low_value_inbound
 from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
 from app.modules.engine import activity, facts
+from app.modules.engine import schedule as touch_schedule
 from app.modules.engine.history import recent_history
 from app.modules.engine.llm import allowed_triggers, build_instructions, generate_turn
 from app.modules.engine.templates import render_template
@@ -113,6 +115,14 @@ async def run_turn(
     incoming = await session.get(Message, source_message_id)
     if incoming is None or incoming.direction != DIRECTION_IN:
         return TurnOutcome("skipped", "source message is missing or not inbound")
+    if is_low_value_inbound(incoming.body):
+        stage = await session.get(PipelineStage, lead.stage_id)
+        if stage is not None:
+            await touch_schedule.schedule_after_inbound(
+                session, lead, stage, incoming.occurred_at or utcnow()
+            )
+            await session.commit()
+        return TurnOutcome("skipped", "low-value inbound message")
 
     stage = await session.get(PipelineStage, lead.stage_id)
     if stage is None:
@@ -155,7 +165,6 @@ async def run_turn(
     # model to weave the question in naturally alongside answering whatever the
     # client actually wrote -- rather than the old behaviour of silently discarding
     # the model's reply and substituting the static question text outright.
-    pending = facts.next_question(config, known, state.asked_question_keys)
     # Decided before the model runs, from the client's own words, so the prompt can
     # tell it definitively whether a file will actually go out -- otherwise the
     # model has no way to know and can promise a video "again" that never attaches,
@@ -170,7 +179,7 @@ async def run_turn(
         config,
         allowed_triggers(config),
         org_settings.business_context,
-        pending.question if pending else None,
+        None,
         material.title if material else None,
     )
     llm_result = await generate_turn(
@@ -181,7 +190,7 @@ async def run_turn(
         contact_name=contact.first_name,
         business_context=org_settings.business_context,
         timezone_name=organization.timezone,
-        pending_question=pending.question if pending else None,
+        pending_question=None,
         available_material=material.title if material else None,
     )
     if llm_result is None:
@@ -231,18 +240,7 @@ async def run_turn(
         conditions.append(f"Правило сценария для «{trigger}»: промолчать")
         reply_text = None
     else:
-        question = facts.next_question(config, known, state.asked_question_keys)
-        if question is not None:
-            conditions.append(
-                f"Обязательный вопрос этапа вплетён в ответ: «{question.question}»"
-            )
-            # The model was asked to answer the client's actual message first and
-            # work this question in naturally; fall back to the raw question text
-            # only if it somehow returned nothing, so the field still gets asked.
-            reply_text = (llm_result.reply or "").strip() or question.question
-            state.asked_question_keys = [*state.asked_question_keys, question.question_key]
-            attach_material = True
-        elif rule is not None and rule.action.value == "send_template":
+        if rule is not None and rule.action.value == "send_template":
             conditions.append(f"Правило сценария для «{trigger}»: отправить шаблон")
             reply_text = await render_template(session, organization_id, rule.template, contact)
         elif rule is None or rule.sends_message:
@@ -277,11 +275,24 @@ async def run_turn(
         )
         reply_sent = True
 
+    # A client reply cancels the old queue position. A successful autonomous reply
+    # becomes the new delivery anchor; otherwise the stage interval starts from the
+    # inbound message without pretending a touch was sent.
+    if reply_sent:
+        await touch_schedule.schedule_after_success(session, lead, stage, source="AI")
+    else:
+        await touch_schedule.schedule_after_inbound(
+            session, lead, stage, incoming.occurred_at or utcnow()
+        )
+
     if stop_conversation:
         # Refetch: send_message may have expired the session's view of the lead.
         lead = await session.get(Lead, lead_id)
         if lead is not None and not lead.ai_paused:
             lead.ai_paused = True
+            current_stage = await session.get(PipelineStage, lead.stage_id)
+            if current_stage is not None:
+                await touch_schedule.set_paused(session, lead, current_stage, True)
             add_audit(
                 session,
                 actor,
@@ -299,9 +310,9 @@ async def run_turn(
     # "manual" means a human decides; only "next" is the autopilot's own signal
     # to advance the card on its own.
     if not stop_conversation and config.transition.on_complete == "next":
-        ready = not config.transition.require_all_fields or facts.all_required_resolved(
-            config, known
-        )
+        # The new autopilot does not interrogate leads through required_fields.
+        # Only an explicit positive conversation signal may advance an AI-owned stage.
+        ready = trigger in {"high_interest", "trial_agreed"}
         if ready:
             target = await _next_stage(
                 session, organization_id, stage, config.transition.target_stage

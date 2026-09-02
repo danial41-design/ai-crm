@@ -276,8 +276,16 @@ class TouchPolicy(BaseModel):
 
     enabled: bool = True
 
+    #: Delay before the first ever outbound contact for a new lead. Follow-up
+    #: intervals remain independent from this setting.
+    initial_delay_minutes: int = Field(default=0, ge=0, le=43_200)
+
     #: Silence after the last message before the agent follows up.
     delay_hours: int = Field(default=24, ge=1, le=8760)
+
+    #: Optional progressive ladder in days, e.g. ``[1, 3, 7, 14]``. A single
+    #: legacy ``delay_hours`` remains the fallback, keeping existing funnels valid.
+    sequence_days: list[int] = Field(default_factory=list, max_length=20)
 
     #: Follow-ups per stage. ``0`` means the agent only ever replies.
     max_touches: int = Field(default=3, ge=0, le=20)
@@ -297,6 +305,8 @@ class TouchPolicy(BaseModel):
                 raise ValueError("quiet_hours must be hours between 0 and 23")
             if start == end:
                 raise ValueError("quiet_hours start and end must differ")
+        if any(days < 1 for days in self.sequence_days):
+            raise ValueError("sequence_days must contain positive day intervals")
         return self
 
 

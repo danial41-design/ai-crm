@@ -19,7 +19,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext
-from app.models import AutopilotDraft, AutopilotDraftStatus, Contact, KnowledgeAsset, Lead
+from app.models import AutopilotDraft, AutopilotDraftStatus, Contact, KnowledgeAsset, Lead, PipelineStage
+from app.modules.engine import schedule as touch_schedule
 from app.modules.messages.schemas import MessageSend
 from app.modules.messages.service import send_message
 from app.modules.outreach.service import send_client_message
@@ -144,6 +145,11 @@ async def send_draft(
         await send_message(
             session, actor, MessageSend(contact_id=contact.id, body=draft.body), source=SOURCE
         )
+    lead = await session.get(Lead, draft.lead_id)
+    if lead is not None:
+        stage = await session.get(PipelineStage, lead.stage_id)
+        if stage is not None:
+            await touch_schedule.schedule_after_success(session, lead, stage, source="AI")
     draft.status = AutopilotDraftStatus.SENT
     draft.resolved_at = utcnow()
     draft.resolved_by_membership_id = actor.membership_id
@@ -158,5 +164,14 @@ async def reject_draft(
     draft.status = AutopilotDraftStatus.REJECTED
     draft.resolved_at = utcnow()
     draft.resolved_by_membership_id = actor.membership_id
+    lead = await session.get(Lead, draft.lead_id)
+    if lead is not None:
+        stage = await session.get(PipelineStage, lead.stage_id)
+        if stage is not None:
+            state = await touch_schedule.ensure_state(session, lead, stage)
+            state.touch_status = touch_schedule.PAUSED
+            state.attention_required = True
+            state.attention_reason = "Черновик AI отклонён менеджером"
+            touch_schedule.record_event(session, state, "draft_rejected", reason=state.attention_reason)
     await session.commit()
     return draft

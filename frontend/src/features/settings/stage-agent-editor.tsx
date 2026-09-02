@@ -655,6 +655,19 @@ function Touch({
         {value.enabled && (
           <>
             <label className="flex items-center gap-1.5 text-muted">
+              первое касание через
+              <input
+                type="number"
+                min={0}
+                value={value.initial_delay_minutes ?? 0}
+                onChange={(e) =>
+                  onChange({ ...value, initial_delay_minutes: Math.max(0, Number(e.target.value)) })
+                }
+                className={input("w-16")}
+              />
+              мин
+            </label>
+            <label className="flex items-center gap-1.5 text-muted">
               через
               <input
                 type="number"
@@ -664,6 +677,23 @@ function Touch({
                 className={input("w-16")}
               />
               ч
+            </label>
+            <label className="flex items-center gap-1.5 text-muted">
+              повторы, дни
+              <input
+                value={(value.sequence_days ?? []).join(", ")}
+                onChange={(e) =>
+                  onChange({
+                    ...value,
+                    sequence_days: e.target.value
+                      .split(",")
+                      .map((item) => Number(item.trim()))
+                      .filter((item) => Number.isInteger(item) && item > 0),
+                  })
+                }
+                placeholder="1, 3, 7, 14"
+                className={input("w-32")}
+              />
             </label>
             <label className="flex items-center gap-1.5 text-muted">
               максимум

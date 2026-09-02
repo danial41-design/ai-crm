@@ -794,7 +794,10 @@ class LeadAutopilotState(Base, UUIDPKMixin, TenantMixin):
     locking on the lead row."""
 
     __tablename__ = "lead_autopilot_state"
-    __table_args__ = (UniqueConstraint("lead_id", name="uq_lead_autopilot_state_lead"),)
+    __table_args__ = (
+        UniqueConstraint("lead_id", name="uq_lead_autopilot_state_lead"),
+        Index("ix_lead_autopilot_state_due", "organization_id", "touch_status", "next_attempt_at"),
+    )
     lead_id: Mapped[UUID] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"))
     #: The stage this progress belongs to. A stage change resets asked questions and
     #: the touch counter: a new stage is a new conversation goal.
@@ -807,9 +810,41 @@ class LeadAutopilotState(Base, UUIDPKMixin, TenantMixin):
     last_incoming_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    #: The first successful outbound message (AI or operator). While this is null the
+    #: lead belongs to the first-contact queue; it is not a permanent UI label.
+    first_touch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    #: ``scheduled_for`` is the original promised due date. It never moves merely
+    #: because capacity was exhausted, so overdue work remains visible and sortable.
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    #: The next concrete worker attempt. This may move after a quota or transient
+    #: failure without hiding the original due date above.
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    touch_status: Mapped[str] = mapped_column(String(24), default="PLANNED")
+    schedule_source: Mapped[str] = mapped_column(String(24), default="STAGE")
+    touch_sequence_step: Mapped[int] = mapped_column(default=0)
+    retry_count: Mapped[int] = mapped_column(default=0)
+    last_touch_error: Mapped[str | None] = mapped_column(Text, default=None)
+    attention_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    attention_reason: Mapped[str | None] = mapped_column(Text, default=None)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class LeadTouchEvent(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
+    """Immutable timeline for planned, delayed, sent and failed AI touches."""
+
+    __tablename__ = "lead_touch_events"
+    __table_args__ = (
+        Index("ix_lead_touch_events_lead_created", "lead_id", "created_at"),
+        Index("ix_lead_touch_events_org_created", "organization_id", "created_at"),
+    )
+    lead_id: Mapped[UUID] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"))
+    event_type: Mapped[str] = mapped_column(String(40))
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    reason: Mapped[str | None] = mapped_column(Text, default=None)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"), default=dict)
 
 
 class KnowledgeAsset(Base, UUIDPKMixin, TimestampMixin, TenantMixin):

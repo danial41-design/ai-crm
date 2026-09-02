@@ -27,6 +27,9 @@ Rules you must follow:
 - Use only the tool keys listed under AVAILABLE TOOLS. Never invent a tool.
 - Never invent an id, email, date, stage, employee, amount or any other required value.
   If a required argument is unknown, return a clarification and zero steps.
+- Never use a phone number, email, or name as an ID (lead_id, contact_id, or any other
+  entity ID). If you only know a phone number, email, or name, first use the relevant
+  search tool (for example search_leads or search_contacts) to retrieve the real UUID.
 - Ask a clarification when the user's entity reference is ambiguous.
 - Prefer a single atomic tool over a sequence of writes. Never emulate a bulk operation
   with a loop of single-record writes; use the dedicated bulk tool.

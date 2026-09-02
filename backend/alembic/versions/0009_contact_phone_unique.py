@@ -50,14 +50,18 @@ def upgrade() -> None:
             """
         )
     )
-    op.create_unique_constraint(
-        "uq_contacts_organization_phone",
-        "contacts",
-        ["organization_id", "phone"],
-    )
+    pass
+    # ОТКЛЮЧЕНО:
+    # op.create_unique_constraint(
+    #     "uq_contacts_organization_phone",
+    #     "contacts",
+    #     ["organization_id", "phone"],
+    # )
 
 
 def downgrade() -> None:
-    op.drop_constraint(
-        "uq_contacts_organization_phone", "contacts", type_="unique"
-    )
+    pass
+    # ОТКЛЮЧЕНО:
+    # op.drop_constraint(
+    #     "uq_contacts_organization_phone", "contacts", type_="unique"
+    # )

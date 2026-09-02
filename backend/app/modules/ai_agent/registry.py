@@ -458,6 +458,12 @@ BULK_TOOLS: list[tuple[str, str, type[BaseModel], str]] = [
         "leads.service.bulk_update_leads",
     ),
     (
+        "bulk_delete_leads",
+        "leads.delete",
+        tool_schemas.BulkDeleteLeadsInput,
+        "leads.service.bulk_delete_leads",
+    ),
+    (
         "bulk_send_messages",
         "messages.bulk_send",
         tool_schemas.BulkSendMessagesInput,

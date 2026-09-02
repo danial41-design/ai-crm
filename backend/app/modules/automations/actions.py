@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.context import ActorContext
 from app.models import Activity, Message, Notification, PipelineStage
+from app.modules.ai_agent.message_gate import is_low_value_inbound
 from app.modules.ai_agent.provider import AIProviderUnavailable, structured_response
 from app.modules.ai_agent.registry import REGISTRY
 from app.modules.automations.conditions import MISSING, resolve
@@ -40,8 +41,8 @@ INTEGRATION_ACTIONS = frozenset(
 
 #: How much conversation the model is shown. Long enough to resolve a follow-up like
 #: "а сколько по времени?", short enough that an old thread cannot dominate the prompt.
-CONVERSATION_TURNS = 20
-CONVERSATION_CHARS = 4000
+CONVERSATION_TURNS = 10
+CONVERSATION_CHARS = 2500
 
 REPLY_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -361,6 +362,8 @@ async def _ai_advance_lead(
         raise ActionError(
             "VALIDATION_ERROR", "ai_advance_lead needs an inbound message with a contact_id"
         )
+    if is_low_value_inbound(incoming):
+        return {"status": "skipped", "reason": "low-value inbound message"}
     lead = await get_lead(session, actor, lead_id, "leads.move")
     if lead.ai_paused:
         return {"status": "paused", "lead_id": str(lead.id)}
@@ -465,6 +468,8 @@ async def _ai_reply_whatsapp(
         raise ActionError(
             "VALIDATION_ERROR", "ai_reply_whatsapp needs contact_id, inbound body and prompt"
         )
+    if is_low_value_inbound(str(incoming)):
+        return {"status": "skipped", "reason": "low-value inbound message"}
     lead_id = payload.get("lead_id")
     if lead_id:
         lead = await get_lead(session, actor, UUID(str(lead_id)))

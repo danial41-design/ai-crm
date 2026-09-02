@@ -143,7 +143,7 @@ async def build_preview(
     key = descriptor.key
     if key in {"move_lead", "move_deal"}:
         return await _move_preview(session, actor, key, arguments)
-    if key in {"bulk_move_leads", "bulk_update_leads"}:
+    if key in {"bulk_move_leads", "bulk_update_leads", "bulk_delete_leads"}:
         return await _bulk_lead_preview(session, actor, key, arguments)
     if key == "bulk_send_messages":
         return _bulk_message_preview(arguments)
@@ -357,13 +357,15 @@ async def _bulk_lead_preview(
                 rejects.append(str(lead.id))
         if rejects:
             warnings.append(f"{len(rejects)} leads will be rejected by the pipeline FSM")
-    else:
+    elif key == "bulk_update_leads":
         target = {"values": redact(arguments.get("values", {}))}
+    else:
+        target = {"operation": "permanently delete selected leads"}
     revisions = [{"type": "lead", **entity_revision(lead)} for lead in leads]
     return PreviewPlan(
         summary={
             "action": key,
-            "operation": "bulk",
+            "operation": "bulk_delete" if key == "bulk_delete_leads" else "bulk",
             "target": target,
             "count": len(leads),
             "expected_success_count": len(leads) - len(rejects),

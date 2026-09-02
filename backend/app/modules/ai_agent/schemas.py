@@ -353,6 +353,11 @@ class BulkUpdateLeadsInput(StrictToolModel):
     reason: str = Field(default="AI bulk lead update", min_length=3, max_length=1000)
 
 
+class BulkDeleteLeadsInput(StrictToolModel):
+    lead_ids: list[UUID] = Field(min_length=1, max_length=500)
+    reason: str = Field(default="AI bulk lead deletion", min_length=3, max_length=1000)
+
+
 class SendMessageInput(StrictToolModel):
     contact_id: UUID
     body: str = Field(min_length=1, max_length=4000)

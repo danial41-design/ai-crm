@@ -79,6 +79,38 @@ def chat_id_for_phone(phone: str | None) -> str:
     return f"{digits}@c.us"
 
 
+def phone_digits(phone: str | None) -> str:
+    """Return a WhatsApp-safe phone number without formatting characters."""
+    digits = _DIGITS.sub("", phone or "")
+    return digits if 8 <= len(digits) <= 15 else ""
+
+
+async def check_phone_exists(config: WahaConfig, api_key: str, phone: str) -> str | None:
+    """Return WAHA's canonical chat id when ``phone`` is on WhatsApp.
+
+    This must run before a first cold message.  WAHA can return a corrected chat id
+    for country-specific numbering rules, while a failed check is distinct from an
+    unavailable WAHA session and must never cause a lead to be deleted.
+    """
+    digits = phone_digits(phone)
+    if not digits:
+        return None
+    result = await _request(
+        config,
+        api_key,
+        "contacts/check-exists",
+        params={"session": config.session, "phone": digits},
+    )
+    if not isinstance(result, dict) or not isinstance(result.get("numberExists"), bool):
+        raise WahaError("WAHA returned an invalid phone-check response")
+    if not result["numberExists"]:
+        return None
+    chat_id = str(result.get("chatId") or "").strip()
+    if not phone_from_chat_id(chat_id):
+        raise WahaError("WAHA returned no reachable chat id for an existing number")
+    return chat_id
+
+
 def phone_from_chat_id(chat_id: str) -> str:
     """Inverse of :func:`chat_id_for_phone`; empty when the id is not phone-backed.
 

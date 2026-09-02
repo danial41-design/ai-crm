@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -12,12 +13,14 @@ from app.models import (
     Company,
     Contact,
     Lead,
+    LeadAutopilotState,
     Message,
     OrganizationMembership,
     Pipeline,
     PipelineStage,
     PipelineTransition,
 )
+from app.modules.engine import schedule as touch_schedule
 from app.modules.entities.custom_fields import validate_custom_data
 from app.modules.entities.service import serialize
 from app.modules.leads.schemas import (
@@ -29,6 +32,7 @@ from app.modules.leads.schemas import (
 )
 from app.modules.outbox.service import emit
 from app.shared.audit import add_audit
+from app.shared.time import utcnow
 
 
 def lead_event_payload(lead: Lead) -> dict[str, object]:
@@ -108,9 +112,25 @@ async def list_leads(
             )
         )
     capped = max(1, min(int(limit), MAX_LEADS_PER_QUERY))
-    return list(
-        (await session.execute(stmt.order_by(Lead.created_at.desc()).limit(capped))).scalars()
-    )
+    leads = list((await session.execute(stmt.order_by(Lead.created_at.desc()).limit(capped))).scalars())
+    if not leads:
+        return []
+    states = {
+        state.lead_id: state
+        for state in (
+            await session.execute(
+                select(LeadAutopilotState).where(LeadAutopilotState.lead_id.in_([lead.id for lead in leads]))
+            )
+        ).scalars()
+    }
+    for lead in leads:
+        state = states.get(lead.id)
+        # Deliberately ephemeral projection fields: the high-churn schedule remains
+        # in LeadAutopilotState, while the board can still render the next touch.
+        lead.next_touch_at = state.next_attempt_at if state else None  # type: ignore[attr-defined]
+        lead.first_touch_pending = bool(state and state.first_touch_at is None)  # type: ignore[attr-defined]
+        lead.touch_status = state.touch_status if state else None  # type: ignore[attr-defined]
+    return leads
 
 
 async def get_lead(
@@ -273,13 +293,90 @@ async def get_lead_workspace(
             )
         ).scalars()
     )
+    touch = await _touch_projection(session, lead)
     return {
         "lead": serialize(lead),
         "contact": serialize(contact) if contact else None,
         "messages": [serialize(message) for message in messages],
         "activities": [serialize(activity) for activity in activities],
         "audit": [serialize(row) for row in audit],
+        "touch": touch,
     }
+
+
+async def _touch_projection(session: AsyncSession, lead: Lead) -> dict[str, object]:
+    stage = await session.get(PipelineStage, lead.stage_id)
+    if stage is None:
+        return {"touch_status": "UNAVAILABLE"}
+    state = await touch_schedule.ensure_state(session, lead, stage)
+    now = utcnow()
+    overdue = max(0, (now - state.scheduled_for).days) if state.scheduled_for else 0
+    return {
+        "first_touch_pending": state.first_touch_at is None,
+        "first_touch_at": state.first_touch_at,
+        "scheduled_for": state.scheduled_for,
+        "next_attempt_at": state.next_attempt_at,
+        "touch_status": state.touch_status,
+        "schedule_source": state.schedule_source,
+        "touch_sequence_step": state.touch_sequence_step,
+        "retry_count": state.retry_count,
+        "last_touch_at": state.last_touch_at,
+        "last_touch_error": state.last_touch_error,
+        "attention_required": state.attention_required,
+        "attention_reason": state.attention_reason,
+        "overdue_days": overdue,
+    }
+
+
+async def get_lead_touch_plan(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID
+) -> dict[str, object]:
+    lead = await get_lead(session, actor, lead_id)
+    projection = await _touch_projection(session, lead)
+    await session.commit()
+    return projection
+
+
+async def list_lead_touch_events(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID
+) -> list[object]:
+    lead = await get_lead(session, actor, lead_id)
+    events = await touch_schedule.touch_timeline(session, actor.organization_id, lead.id)
+    return [
+        {
+            "id": item.id,
+            "event_type": item.event_type,
+            "scheduled_for": item.scheduled_for,
+            "next_attempt_at": item.next_attempt_at,
+            "reason": item.reason,
+            "created_at": item.created_at,
+        }
+        for item in events
+    ]
+
+
+async def set_lead_touch_schedule(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID, when: datetime
+) -> dict[str, object]:
+    lead = await get_lead(session, actor, lead_id, "leads.update", for_update=True)
+    stage = await session.get(PipelineStage, lead.stage_id)
+    if stage is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Lead stage no longer exists")
+    await touch_schedule.schedule_manual(session, lead, stage, when)  # type: ignore[arg-type]
+    await session.commit()
+    return await _touch_projection(session, lead)
+
+
+async def clear_lead_attention(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID
+) -> dict[str, object]:
+    lead = await get_lead(session, actor, lead_id, "leads.update", for_update=True)
+    stage = await session.get(PipelineStage, lead.stage_id)
+    if stage is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Lead stage no longer exists")
+    await touch_schedule.clear_attention(session, lead, stage)
+    await session.commit()
+    return await _touch_projection(session, lead)
 
 
 async def create_lead(
@@ -418,6 +515,9 @@ async def set_lead_ai_control(
         raise HTTPException(status.HTTP_409_CONFLICT, "Lead changed; refresh before updating")
     old_value = lead.ai_paused
     lead.ai_paused = data.paused
+    stage = await session.get(PipelineStage, lead.stage_id)
+    if stage is not None:
+        await touch_schedule.set_paused(session, lead, stage, data.paused)
     lead.version += 1
     add_audit(
         session,
@@ -635,5 +735,34 @@ async def bulk_update_leads(
             reason=reason,
             source=source,
         )
+    await session.commit()
+    return {"affected_count": len(leads), "lead_ids": [str(lead.id) for lead in leads]}
+
+
+async def bulk_delete_leads(
+    session: AsyncSession,
+    actor: ActorContext,
+    lead_ids: list[UUID],
+    *,
+    reason: str,
+    source: str = "USER",
+) -> dict[str, object]:
+    """Delete one explicitly previewed selection in a single transaction."""
+    leads = await _bulk_leads(session, actor, lead_ids, "leads.delete")
+    for lead in leads:
+        add_audit(
+            session,
+            actor,
+            action="lead.bulk_delete",
+            entity_type="lead",
+            entity_id=lead.id,
+            old_values={
+                column.name: str(getattr(lead, column.name)) for column in lead.__table__.columns
+            },
+            new_values=None,
+            reason=reason,
+            source=source,
+        )
+        await session.delete(lead)
     await session.commit()
     return {"affected_count": len(leads), "lead_ids": [str(lead.id) for lead in leads]}

@@ -77,6 +77,7 @@ def test_required_tool_contract_is_complete() -> None:
         "delete_pipeline",
         "bulk_move_leads",
         "bulk_update_leads",
+        "bulk_delete_leads",
         "bulk_send_messages",
     }
     assert not required - set(REGISTRY)

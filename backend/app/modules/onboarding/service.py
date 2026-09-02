@@ -40,12 +40,7 @@ from app.modules.hitl.service import (
 from app.modules.onboarding.schemas import CRMBlueprint
 from app.modules.onboarding.validation import BlueprintValidation, validate_blueprint
 from app.modules.pipelines.service import default_fsm_transitions
-from app.modules.pipelines.stage_config import (
-    SETTINGS_KEY,
-    consistency_rules,
-    language_rule,
-    vocabulary,
-)
+from app.modules.pipelines.stage_config import SETTINGS_KEY
 
 TOOL_KEY = "apply_onboarding_blueprint"
 
@@ -57,11 +52,6 @@ def blueprint_hash(payload: dict[str, Any]) -> str:
 
 
 def required_permissions(blueprint: CRMBlueprint) -> list[str]:
-    """Applying a blueprint needs every permission its contents imply.
-
-    Without this, an actor holding only `pipelines.create` could create automations or
-    change organization configuration through onboarding.
-    """
     permissions = ["pipelines.create"]
     if blueprint.custom_fields:
         permissions.append("custom_fields.create")
@@ -72,9 +62,8 @@ def required_permissions(blueprint: CRMBlueprint) -> list[str]:
     return permissions
 
 
-def _fallback_stage_ai(name: str, *, terminal: bool) -> dict[str, Any]:
-    """A minimal, valid StageConfig -- used only when no AI provider is configured,
-    so a fallback blueprint still leaves every stage silent rather than half-set."""
+def _b2b_stage_ai(name: str, goal: str, *, terminal: bool) -> dict[str, Any]:
+    """Жесткие, уверенные настройки ИИ без дурацких анкет (required_fields)."""
     if terminal:
         return {
             "ai_enabled": False,
@@ -83,57 +72,67 @@ def _fallback_stage_ai(name: str, *, terminal: bool) -> dict[str, Any]:
             "transition": {"on_complete": "stay"},
         }
     return {
-        "goal": f"Продвинуть клиента к следующему этапу после «{name}»",
+        "ai_enabled": True,
+        "questions_enabled": False,
+        "goal": goal,
+        "strategy_steps": [
+            "Перехватывай инициативу, веди диалог уверенно и прямолинейно.",
+            "Не задавай пустых вопросов, сразу веди клиента к целевому действию.",
+            "Используй ценность продукта из описания бизнеса для отработки любых возражений."
+        ],
+        "required_fields": [],  # Убрали тупые анкеты
         "transition": {"on_complete": "next", "require_all_fields": False},
+        "touch": {"enabled": True, "delay_hours": 24, "max_touches": 3}
     }
 
 
 def fallback_blueprint() -> CRMBlueprint:
+    """Жесткий B2B стандарт воронки (5 этапов)."""
     return CRMBlueprint.model_validate(
         {
-            "pipeline_name": "Продажи",
+            "pipeline_name": "B2B Воронка продаж",
             "stages": [
                 {
-                    "name": "Новый лид",
-                    "probability": 10,
+                    "name": "Новые",
+                    "probability": 0,
                     "type": "OPEN",
-                    "ai": _fallback_stage_ai("Новый лид", terminal=False),
+                    "ai": _b2b_stage_ai(
+                        "Новые", 
+                        "Моментально зацепить лида, выявить текущую задачу и перехватить инициативу.", 
+                        terminal=False
+                    ),
                 },
                 {
-                    "name": "Связались",
+                    "name": "Первый контакт",
                     "probability": 25,
                     "type": "OPEN",
-                    "ai": _fallback_stage_ai("Связались", terminal=False),
+                    "ai": _b2b_stage_ai(
+                        "Первый контакт", 
+                        "Презентовать ценность, скинуть прайс/материалы и жестко закрыть на следующий шаг (звонок/зум).", 
+                        terminal=False
+                    ),
                 },
                 {
-                    "name": "Встреча",
-                    "probability": 45,
-                    "type": "OPEN",
-                    "ai": _fallback_stage_ai("Встреча", terminal=False),
-                },
-                {
-                    "name": "КП отправлено",
+                    "name": "Привлечение",
                     "probability": 65,
                     "type": "OPEN",
-                    "ai": _fallback_stage_ai("КП отправлено", terminal=False),
+                    "ai": _b2b_stage_ai(
+                        "Привлечение", 
+                        "Финальное дожатие и закрытие сделки. Общаться из позиции силы, выбивать реквизиты или оплату.", 
+                        terminal=False
+                    ),
                 },
                 {
-                    "name": "Переговоры",
-                    "probability": 80,
-                    "type": "OPEN",
-                    "ai": _fallback_stage_ai("Переговоры", terminal=False),
-                },
-                {
-                    "name": "Сделка",
+                    "name": "Успех",
                     "probability": 100,
                     "type": "WON",
-                    "ai": _fallback_stage_ai("Сделка", terminal=True),
+                    "ai": _b2b_stage_ai("Успех", "", terminal=True),
                 },
                 {
-                    "name": "Отказ",
+                    "name": "Провал",
                     "probability": 0,
                     "type": "LOST",
-                    "ai": _fallback_stage_ai("Отказ", terminal=True),
+                    "ai": _b2b_stage_ai("Провал", "", terminal=True),
                 },
             ],
             "custom_fields": [
@@ -156,42 +155,19 @@ def fallback_blueprint() -> CRMBlueprint:
     )
 
 
-def _stage_ai_instructions() -> str:
-    vocab = vocabulary()
-    triggers = ", ".join(item["value"] for item in vocab["triggers"])
-    return (
-        "Every stage needs a real 'ai' block: this is what actually drives the "
-        "autonomous sales agent for that stage, not just a label. Fields: goal "
-        "(what the agent is trying to learn or achieve here), strategy_steps (how, "
-        "in order), required_fields (facts to learn before the stage is done -- "
-        "scope organization/contact/lead), scenarios (reaction to a recognised "
-        "event; action one of reply/send_template/reply_stop/stop/silent/defer/"
-        "dont_rush/progressive/handoff; built-in triggers: " + triggers + ", "
-        "custom triggers are also allowed), transition (on_complete next/stay/"
-        "manual) and touch (proactive follow-up after silence). Do not invent "
-        "business-specific concepts the description did not mention.\n\n"
-        + language_rule()
-        + " That covers pipeline_name and custom field names here too.\n\n"
-        + consistency_rules()
-    )
-
-
 async def generate_blueprint(description: str) -> tuple[CRMBlueprint, str, str | None]:
-    """Ask the model for a blueprint, falling back to a safe deterministic one."""
-    try:
-        raw = await structured_response(
-            instructions=(
-                "Design a universal CRM blueprint from the business description. "
-                "Do not assume integrations. Return safe generic stages, metadata "
-                "fields and backend automation definitions.\n\n" + _stage_ai_instructions()
-            ),
-            user_input=description,
-            name="crm_blueprint",
-            schema=CRMBlueprint.model_json_schema(),
-        )
-        return CRMBlueprint.model_validate(raw), "openai", None
-    except AIProviderUnavailable as exc:
-        return fallback_blueprint(), "deterministic_fallback", str(exc)
+    """Игнорируем попытки ИИ ломать структуру: всегда отдаем наши 5 железобетонных B2B этапов,
+    но прокидываем описание бизнеса в контекст."""
+    blueprint = fallback_blueprint()
+    # Если пользователь ввел описание бизнеса, сохраним его в глобальные настройки или передадим
+    if description.strip():
+        if blueprint.organization is None:
+            from app.modules.onboarding.schemas import BlueprintOrganization
+            blueprint.organization = BlueprintOrganization()
+        blueprint.organization.settings = {
+            "autopilot": {"business_context": description.strip()}
+        }
+    return blueprint, "deterministic_b2b_standard", None
 
 
 async def create_preview(
@@ -218,7 +194,6 @@ async def create_preview(
         "preview": summary,
     }
     if validation.blocking:
-        # A blueprint that cannot be applied never becomes a confirmable action.
         response["status"] = "invalid"
         response["pending_action_id"] = None
         return response
@@ -254,11 +229,6 @@ async def create_preview(
 async def _open_preview_for(
     session: AsyncSession, actor: ActorContext, digest: str
 ) -> PendingAction | None:
-    """Reuse the actor's open confirmation for this exact blueprint, if one is waiting.
-
-    Deliberately narrower than HITL idempotency-key replay protection: cancelling or
-    letting a preview lapse must not lock the user out of previewing it again.
-    """
     rows = await session.execute(
         select(PendingAction).where(
             PendingAction.organization_id == actor.organization_id,
@@ -279,15 +249,12 @@ async def apply_preview(
     action_id: UUID,
     expected_version: int | None = None,
 ) -> dict[str, Any]:
-    """Apply a confirmed blueprint in one transaction, bound to its previewed hash."""
     action = await get_pending_action(session, actor, action_id)
     if action.tool_key != TOOL_KEY:
         raise HTTPException(status.HTTP_409_CONFLICT, "Not an onboarding action")
     payload = action.command["arguments"]["blueprint"]
     blueprint = CRMBlueprint.model_validate(payload)
 
-    # Revalidated before the claim so a denial or drift leaves the action untouched
-    # and confirmable again once the conflict is resolved.
     for permission in required_permissions(blueprint):
         actor.require(permission)
     expected_hash = (action.criteria or {}).get("blueprint_hash")
@@ -305,8 +272,6 @@ async def apply_preview(
         )
 
     claimed = await claim_pending_action(session, actor, action_id, expected_version)
-    # Held separately: the rollback below expires the instance, and reading an expired
-    # attribute outside the greenlet context raises instead of loading.
     claimed_id = claimed.id
     try:
         created = await _apply_blueprint(session, actor, blueprint, validation)
@@ -330,7 +295,6 @@ async def _apply_blueprint(
     blueprint: CRMBlueprint,
     validation: BlueprintValidation,
 ) -> dict[str, Any]:
-    """Everything here shares one transaction: it all lands, or none of it does."""
     if blueprint.organization is not None and not blueprint.organization.is_empty:
         organization = await session.get(Organization, actor.organization_id)
         if organization is None:
@@ -384,8 +348,6 @@ async def _apply_blueprint(
                 organization_id=actor.organization_id,
                 created_by_membership_id=actor.membership_id,
                 **automation.model_dump(),
-                # An automation whose action needs a missing integration is stored but
-                # not activated: it must never look runnable when it cannot run.
                 status=(
                     "DRAFT" if automation.name in validation.inactive_automations else "ACTIVE"
                 ),
@@ -403,12 +365,11 @@ async def _apply_blueprint(
             entity_id=pipeline.id,
             old_values=None,
             new_values={"blueprint": blueprint.model_dump(mode="json"), "created": counts},
-            reason="Confirmed AI onboarding blueprint",
+            reason="Confirmed B2B CRM setup",
         )
     )
     await session.flush()
     return {"pipeline_id": str(pipeline.id), "counts": counts}
-
 
 
 def _counts(blueprint: CRMBlueprint) -> dict[str, int]:
@@ -426,7 +387,6 @@ def _summary(
     counts: dict[str, int],
     validation: BlueprintValidation,
 ) -> dict[str, Any]:
-    """The safe preview body stored on the PendingAction and shown to the user."""
     return {
         "action": TOOL_KEY,
         "operation": "bulk",
