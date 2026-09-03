@@ -77,6 +77,14 @@ export type ClientWorkspace = {
 };
 
 export type LeadTouch = {
+  followup_plan?: {
+    mode?: string;
+    intervals_days?: number[];
+    completed?: number;
+    final_wait_days?: number;
+    delete_after?: boolean;
+    awaiting_delete?: boolean;
+  };
   first_touch_pending: boolean;
   first_touch_at: string | null;
   scheduled_for: string | null;
@@ -143,11 +151,23 @@ export type ScenarioSchedule = {
 
 export type ScenarioRule = {
   trigger: string;
+  event_description?: string;
   action: ScenarioAction;
+  next_action?: ScenarioNextAction;
   template: string | null;
   target_stage: string | null;
   schedule: ScenarioSchedule;
   instruction: string;
+};
+
+export type ScenarioNextAction =
+  | "after_delay" | "stage_interval" | "progressive" | "transition" | "stop" | "client_time";
+
+export type FollowupDefaults = {
+  followup_delay_minutes: number;
+  progressive_intervals_days: number[];
+  progressive_final_wait_days: number;
+  delete_after_progressive: boolean;
 };
 
 export type TransitionRules = {
@@ -159,7 +179,6 @@ export type TransitionRules = {
 
 export type TouchPolicy = {
   enabled: boolean;
-  initial_delay_minutes: number;
   delay_hours: number;
   sequence_days: number[];
   max_touches: number;

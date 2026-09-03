@@ -49,8 +49,8 @@ def in_active_hours(active_hours: tuple[int, int] | None, timezone_name: str) ->
     """True when it is currently within the organization's initiative window.
 
     ``active_hours`` is ``None`` when the owner placed no restriction -- always
-    active. Mirrors the per-stage quiet-hours check in shape, but is the ceiling
-    every stage's own window sits under, not a substitute for it.
+    active. This is the only time window for proactive sends. Reactive replies
+    do not call this guard and work around the clock.
     """
     if active_hours is None:
         return True

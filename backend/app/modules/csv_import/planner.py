@@ -40,11 +40,7 @@ def _b2b_stage_ai(name: str, goal: str, *, terminal: bool) -> dict[str, Any]:
         "ai_enabled": True,
         "questions_enabled": False,
         "goal": goal,
-        "strategy_steps": [
-            "Перехватывай инициативу, веди диалог уверенно и прямолинейно.",
-            "Не задавай пустых вопросов, сразу веди клиента к целевому действию.",
-            "Используй ценность продукта из описания бизнеса для отработки любых возражений.",
-        ],
+        "strategy_steps": [],
         "required_fields": [],
         "transition": {"on_complete": "next", "require_all_fields": False},
         "touch": {"enabled": True, "delay_hours": 24, "max_touches": 3},

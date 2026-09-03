@@ -6,7 +6,7 @@
    Landing palette. The public pages own these tokens and classes; the
    workspace never reads them, so the two designs stay independent.
    ========================================================================== */
-:root { color-scheme: light; --ink:#101315; --lime:#c9ff47; --fog:#f3f4ef; }
+html[data-theme="light"], :root { color-scheme: light; --ink:#101315; --lime:#c9ff47; --fog:#f3f4ef; }
 * { box-sizing: border-box; }
 body { margin:0; background:#f7f7f3; color:var(--ink); font-family:Arial, Helvetica, sans-serif; }
 button,input,textarea,select { font:inherit; }
@@ -86,11 +86,32 @@ html[data-theme="dark"] {
 /* data-theme lives on <html> so the bootstrap script can set it before paint,
    but color-scheme is applied here: the landing must stay light regardless. */
 .workspace { color-scheme: light; }
-html[data-theme="dark"] .workspace { color-scheme: dark; }
+html[data-theme="dark"], .dark, html[data-theme="dark"] .workspace { color-scheme: dark; }
 
-.workspace ::-webkit-scrollbar { width: 6px; height: 6px; }
-.workspace ::-webkit-scrollbar-track { background: transparent; }
-.workspace ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
+/* ==========================================================================
+   Global thin scrollbar — replaces browser default white scrollbar with a
+   themed, minimal track that matches the dark / light design system.
+   ========================================================================== */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong, #3f3f46) transparent;
+}
+
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: var(--line-strong, #3f3f46);
+  border-radius: 9999px;
+  transition: background-color 0.15s ease;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--muted, #71717a); }
+
+/* Utility class for dropdown menus and small scroll areas */
+.custom-scrollbar { scrollbar-width: thin; scrollbar-color: var(--line-strong, #3f3f46) transparent; }
+.custom-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: transparent; margin: 3px 0; }
+.custom-scrollbar::-webkit-scrollbar-thumb { background-color: var(--line-strong, #3f3f46); border-radius: 9999px; }
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { background-color: var(--muted, #71717a); }
 
 /* The theme button carries both icons; which one shows is a function of the
    attribute alone, so the control needs no React state to stay correct. */

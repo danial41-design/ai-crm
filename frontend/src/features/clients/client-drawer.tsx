@@ -28,6 +28,9 @@ function formatDate(value: string | null): string {
 }
 
 function touchLabel(touch: ClientWorkspace["touch"]): string {
+  if (touch.touch_status === "DELETE_PENDING") return `Удаление без ответа: ${formatDate(touch.next_attempt_at)}`;
+  if (touch.touch_status === "CANCELLED" || touch.touch_status === "SENT") return "Дальнейшие касания не запланированы";
+  if (touch.touch_status === "WAITING_REVIEW") return "Сообщение ожидает подтверждения";
   if (touch.touch_status === "PAUSED") return "AI выключен — касание на паузе";
   if (touch.touch_status === "RETRY") return `Повторная попытка: ${formatDate(touch.next_attempt_at)}`;
   if (touch.first_touch_pending) return `В очереди: ${formatDate(touch.next_attempt_at)}`;
@@ -308,11 +311,17 @@ export function ClientDrawer({
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="text-[12px] font-bold text-heading">
-                        {workspace.touch.first_touch_pending ? "Первое касание" : "Следующее касание"}
+                        {workspace.touch.touch_status === "DELETE_PENDING" ? "Запланировано удаление" : workspace.touch.first_touch_pending ? "Первое касание" : "Следующее касание"}
                       </p>
                       <p className="mt-1 text-[11px] text-muted">
                         {touchLabel(workspace.touch)}
                       </p>
+                      {workspace.touch.followup_plan?.mode === "progressive" && <p className="mt-2 text-[11px] text-muted">
+                        Прогрессивная цепочка: {workspace.touch.followup_plan.intervals_days?.join(" → ")} дн.
+                        Отправлено {workspace.touch.followup_plan.completed ?? 0} из {workspace.touch.followup_plan.intervals_days?.length ?? 0}.
+                        {workspace.touch.followup_plan.delete_after && " После последнего касания и ожидания ответа лид будет удалён."}
+                      </p>}
+                      {workspace.touch.last_touch_error && <p className="mt-2 text-[11px] text-warn">{workspace.touch.last_touch_error}</p>}
                     </div>
                     <CalendarClock size={17} className="shrink-0 text-muted" />
                   </div>
@@ -330,7 +339,7 @@ export function ClientDrawer({
                       onClick={() => void saveTouchSchedule()}
                       className="rounded-lg border border-line px-3 py-1.5 text-[12px] font-semibold hover:bg-hovered disabled:opacity-60"
                     >
-                      Назначить
+                      {workspace.touch.touch_status === "DELETE_PENDING" ? "Отменить удаление и назначить касание" : "Назначить"}
                     </button>
                   </div>
                   {workspace.touch.overdue_days > 0 && (

@@ -318,6 +318,7 @@ async def _touch_projection(session: AsyncSession, lead: Lead) -> dict[str, obje
         "next_attempt_at": state.next_attempt_at,
         "touch_status": state.touch_status,
         "schedule_source": state.schedule_source,
+        "followup_plan": state.followup_plan or {},
         "touch_sequence_step": state.touch_sequence_step,
         "retry_count": state.retry_count,
         "last_touch_at": state.last_touch_at,

@@ -73,6 +73,7 @@ class LeadAttentionControl(BaseModel):
 
 
 class LeadTouchOut(BaseModel):
+    followup_plan: dict[str, Any] = Field(default_factory=dict)
     first_touch_pending: bool
     first_touch_at: datetime | None
     scheduled_for: datetime | None

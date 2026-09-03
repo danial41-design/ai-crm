@@ -52,8 +52,20 @@ class AutopilotOrgSettings(BaseModel):
     #: directly, which is what "writes first" means the rest of the time.
     drafts_only: bool = False
 
+    followup_delay_minutes: int = Field(default=60, ge=1, le=10080)
+    progressive_intervals_days: list[int] = Field(
+        default_factory=lambda: [1, 3, 7, 15, 31, 63, 99], min_length=1, max_length=20
+    )
+    progressive_final_wait_days: int = Field(default=7, ge=1, le=99)
+    delete_after_progressive: bool = False
+
     @model_validator(mode="after")
     def _check(self) -> AutopilotOrgSettings:
+        intervals = self.progressive_intervals_days
+        if any(day < 1 or day > 99 for day in intervals) or any(
+            right <= left for left, right in zip(intervals, intervals[1:], strict=False)
+        ):
+            raise ValueError("progressive_intervals_days must strictly increase within 1..99")
         if self.send_pause_max_minutes < self.send_pause_min_minutes:
             raise ValueError("send_pause_max_minutes must be >= send_pause_min_minutes")
         if self.active_hours is not None:
@@ -73,7 +85,7 @@ def read_autopilot_settings(organization_settings: dict[str, Any] | None) -> Aut
     try:
         return AutopilotOrgSettings.model_validate(raw)
     except ValueError:
-        return AutopilotOrgSettings()
+        return AutopilotOrgSettings(ai_enabled=False, delete_after_progressive=False)
 
 
 def write_autopilot_settings(

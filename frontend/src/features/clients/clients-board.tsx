@@ -136,7 +136,7 @@ function LeadCard({
       </div>
       {!lead.ai_paused && (lead.first_touch_pending || lead.next_touch_at) && (
         <p className="mt-2 truncate text-[10px] text-muted">
-          {lead.first_touch_pending ? "Первое касание" : "Следующее касание"}: {lead.next_touch_at ? new Date(lead.next_touch_at).toLocaleString("ru-RU") : "в очереди"}
+          {lead.touch_status === "DELETE_PENDING" ? "Удаление без ответа" : lead.first_touch_pending ? "Первое касание" : "Следующее касание"}: {lead.next_touch_at ? new Date(lead.next_touch_at).toLocaleString("ru-RU") : "в очереди"}
         </p>
       )}
 

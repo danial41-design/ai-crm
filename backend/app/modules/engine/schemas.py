@@ -39,3 +39,4 @@ class TurnResult(BaseModel):
     #: overridden or discarded by the caller (a pending question always wins; a
     #: safety-stop trigger discards it; a scenario rule may replace it outright).
     reply: str = Field(default="", max_length=1500)
+    followup_at: str | None = Field(default=None, max_length=80)

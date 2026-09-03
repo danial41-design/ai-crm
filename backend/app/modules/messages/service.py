@@ -13,13 +13,22 @@ from uuid import UUID
 
 import structlog
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.context import ActorContext, RecordScope
-from app.models import Contact, Integration, Lead, Message, Pipeline, PipelineStage
+from app.models import (
+    AutopilotDraft,
+    AutopilotDraftStatus,
+    Contact,
+    Integration,
+    Lead,
+    Message,
+    Pipeline,
+    PipelineStage,
+)
 from app.modules.engine import schedule as touch_schedule
 from app.modules.entities.service import serialize
 from app.modules.integrations.service import require_waha
@@ -38,6 +47,7 @@ from app.modules.leads.service import create_lead_in_transaction
 from app.modules.messages.schemas import DIRECTION_IN, DIRECTION_OUT, MessageSend
 from app.modules.outbox.service import emit
 from app.shared.audit import add_audit
+from app.shared.time import utcnow
 
 logger = structlog.get_logger(__name__)
 
@@ -210,9 +220,7 @@ async def list_threads(
     ]
 
 
-async def _visible_contact(
-    session: AsyncSession, actor: ActorContext, contact_id: UUID
-) -> Contact:
+async def _visible_contact(session: AsyncSession, actor: ActorContext, contact_id: UUID) -> Contact:
     stmt = select(Contact).where(
         Contact.id == contact_id, Contact.organization_id == actor.organization_id
     )
@@ -505,9 +513,7 @@ async def record_inbound(
     if not body.strip():
         return None
     if str(chat_id).strip().casefold().endswith("@lid"):
-        _integration, config, api_key = await require_waha(
-            session, integration.organization_id
-        )
+        _integration, config, api_key = await require_waha(session, integration.organization_id)
         try:
             chat_id = await resolve_phone_chat_id(config, api_key, chat_id)
         except WahaError as exc:
@@ -601,6 +607,8 @@ async def record_inbound(
             )
 
     lead = await _ensure_inbound_lead(session, actor, contact)
+    if lead is not None:
+        await session.execute(select(Lead.id).where(Lead.id == lead.id).with_for_update())
     message = Message(
         organization_id=integration.organization_id,
         channel="whatsapp",
@@ -633,6 +641,21 @@ async def record_inbound(
                 )
                 return None
         raise
+    if lead is not None and direction == DIRECTION_IN:
+        await session.execute(
+            update(AutopilotDraft)
+            .where(
+                AutopilotDraft.organization_id == integration.organization_id,
+                AutopilotDraft.lead_id == lead.id,
+                AutopilotDraft.status == AutopilotDraftStatus.PENDING,
+            )
+            .values(status=AutopilotDraftStatus.REJECTED, resolved_at=utcnow())
+        )
+        stage = await session.get(PipelineStage, lead.stage_id)
+        if stage is not None:
+            await touch_schedule.schedule_after_inbound(
+                session, lead, stage, message.occurred_at or utcnow()
+            )
     emit(
         session,
         actor,

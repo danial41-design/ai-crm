@@ -110,7 +110,8 @@ class Fixture:
             self.session,
             self.actor,
             WahaConnectRequest(
-                base_url="http://waha.internal:3000", session="default",
+                base_url="http://waha.internal:3000",
+                session="default",
                 credential_ref="env:WAHA_TEST_KEY",
             ),
         )
@@ -277,11 +278,11 @@ async def fixture() -> Any:
         await created.close()
 
 
-# --- fact-gap questioning --------------------------------------------------------
+# --- facts without questionnaire ------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_asks_the_configured_question_when_a_required_field_is_open(
+async def test_legacy_required_field_does_not_force_a_question(
     fixture: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await fixture.connect_waha(monkeypatch)
@@ -300,17 +301,16 @@ async def test_asks_the_configured_question_when_a_required_field_is_open(
 
     assert outcome.status == "handled"
     assert outcome.reply_sent is True
-    # The model is told about the open question and expected to weave it into its
-    # own reply -- rather than the old behaviour of discarding the model's draft
-    # outright and substituting the raw static question text.
-    assert calls[0]["pending_question"] == QUESTION
+    # required_fields are retained only for backward-compatible JSON reads. The
+    # new scenario engine never turns them into a questionnaire or stage gate.
+    assert calls[0]["pending_question"] is None
     assert sent == ["Рад помочь! Кстати, какой у вас бюджет на этот проект?"]
     state = (
         await fixture.session.execute(
             select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead.id)
         )
     ).scalar_one()
-    assert state.asked_question_keys == ["budget"]
+    assert state.asked_question_keys == []
 
 
 @pytest.mark.asyncio
@@ -340,7 +340,7 @@ async def test_never_re_asks_a_question_already_asked_this_stage(
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_fact_resolves_the_field_and_advances_the_stage(
+async def test_an_explicit_fact_is_saved_without_implicit_stage_transition(
     fixture: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await fixture.connect_waha(monkeypatch)
@@ -363,13 +363,11 @@ async def test_an_explicit_fact_resolves_the_field_and_advances_the_stage(
 
     outcome = await run(fixture, lead, message)
 
-    assert outcome.stage_moved is True
+    assert outcome.stage_moved is False
     moved = await fixture.session.get(Lead, lead.id)
-    assert moved.stage_id == stage2.id
+    assert moved.stage_id == stage1.id
     fact = (
-        await fixture.session.execute(
-            select(SemanticFact).where(SemanticFact.fact_key == "budget")
-        )
+        await fixture.session.execute(select(SemanticFact).where(SemanticFact.fact_key == "budget"))
     ).scalar_one()
     assert fact.value == "500000" and fact.source == "explicit"
 
@@ -566,7 +564,7 @@ async def test_a_handled_turn_is_recorded_in_the_human_readable_activity_log(
     assert entry.reply == "Здравствуйте!"
     assert entry.instructions  # the actual prompt text, non-empty
     assert any("neutral" in c for c in entry.conditions)
-    assert any(QUESTION in c for c in entry.conditions)
+    assert not any(QUESTION in c for c in entry.conditions)
 
 
 @pytest.mark.asyncio
@@ -653,7 +651,9 @@ async def test_a_manual_reply_pauses_the_lead(
     contact, lead = await fixture.add_lead(pipeline, stage1)
 
     await send_message(
-        fixture.session, fixture.actor, MessageSend(contact_id=contact.id, body="Я перезвоню сам"),
+        fixture.session,
+        fixture.actor,
+        MessageSend(contact_id=contact.id, body="Я перезвоню сам"),
         source="USER",
     )
 
@@ -671,7 +671,9 @@ async def test_the_autopilots_own_send_does_not_pause_itself(
     contact, lead = await fixture.add_lead(pipeline, stage1)
 
     await send_message(
-        fixture.session, fixture.actor, MessageSend(contact_id=contact.id, body=QUESTION),
+        fixture.session,
+        fixture.actor,
+        MessageSend(contact_id=contact.id, body=QUESTION),
         source="AI_AUTOPILOT",
     )
 

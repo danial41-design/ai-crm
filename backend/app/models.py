@@ -821,6 +821,9 @@ class LeadAutopilotState(Base, UUIDPKMixin, TenantMixin):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     touch_status: Mapped[str] = mapped_column(String(24), default="PLANNED")
     schedule_source: Mapped[str] = mapped_column(String(24), default="STAGE")
+    followup_plan: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict, server_default="{}"
+    )
     touch_sequence_step: Mapped[int] = mapped_column(default=0)
     retry_count: Mapped[int] = mapped_column(default=0)
     last_touch_error: Mapped[str | None] = mapped_column(Text, default=None)

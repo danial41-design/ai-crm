@@ -144,7 +144,6 @@ def _instructions(
         "the business, even if a name appears in the context above. Write like a "
         "person continuing a natural conversation, not a company announcement.\n\n"
         f"Stage goal: {config.goal}\n"
-        f"Strategy: {'; '.join(config.strategy_steps) or '(none configured)'}\n\n"
         "Write the way a real person types a WhatsApp message, not the way a company "
         "writes an ad. Concretely: 1-3 short sentences, one idea each; no bullet "
         "lists, no multi-paragraph pitch, no marketing adjectives ('уникальный', "
@@ -282,10 +281,10 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         return TouchOutcome("skipped", "not eligible")
 
     stage = await session.get(PipelineStage, lead.stage_id)
-    if stage is None:
+    if stage is None or stage.type != "OPEN":
         return TouchOutcome("skipped", "stage not found")
     config = read_stage_config(stage.settings)
-    if not (config.ai_enabled and config.touch.enabled):
+    if not config.touch.enabled:
         return TouchOutcome("skipped", "touch disabled")
 
     organization = await session.get(Organization, organization_id)
@@ -298,23 +297,30 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         return TouchOutcome("skipped", "outside organization active hours")
 
     state = await touch_schedule.ensure_state(session, lead, stage)
+    if state.touch_status in {touch_schedule.DELETE_PENDING, touch_schedule.ARCHIVE_PENDING}:
+        outcome = await touch_schedule.finalize_exhausted_lead(session, organization_id, lead_id)
+        return TouchOutcome(outcome or "skipped", "progressive chain exhausted")
     if state.touch_status not in {touch_schedule.PLANNED, touch_schedule.RETRY}:
         return TouchOutcome("skipped", f"touch is {state.touch_status.lower()}")
     if state.next_attempt_at is None or as_utc(state.next_attempt_at) > utcnow():
         return TouchOutcome("skipped", "not due yet")
+    if await touch_schedule.cancel_if_new_inbound(session, lead, stage, state):
+        return TouchOutcome("skipped", "client replied; old reminder cancelled")
     is_first_contact = state.first_touch_at is None
-    if not is_first_contact and state.touches_sent >= config.touch.max_touches:
-        state.next_attempt_at = None
+    if (
+        not is_first_contact
+        and not state.followup_plan
+        and state.touches_sent >= config.touch.max_touches
+    ):
+        touch_schedule.finish_plan(state, "Нет ответа — достигнут лимит напоминаний этапа")
         await session.commit()
         return TouchOutcome("skipped", "max touches reached")
 
-    if in_quiet_hours(config.touch.quiet_hours, organization.timezone):
-        return TouchOutcome("skipped", "quiet hours")
     # The first message is cold outreach, not a reminder: it does not count
     # against the stage's reminder budget, which is what `max_touches` governs.
     touch_number = 0 if is_first_contact else state.touches_sent + 1
     idempotency_key = (
-        f"initial_contact:{lead.id}" if is_first_contact else f"touch:{lead.id}:{touch_number}"
+        f"touch:{lead.id}:{as_utc(state.scheduled_for or state.next_attempt_at).isoformat()}"
     )
     claim = await idempotency.claim(session, organization_id, idempotency_key, JOB_NAME)
     if not claim.acquired or claim.entry is None:
@@ -323,6 +329,8 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
     # expired attribute outside the greenlet context raises instead of loading.
     claim_id = claim.entry.id
     state_id = state.id
+    expected_due = as_utc(state.next_attempt_at)
+    expected_incoming = as_utc(state.last_incoming_at) if state.last_incoming_at else None
 
     try:
         integration, waha_config, api_key = await require_waha(session, organization_id)
@@ -421,6 +429,26 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         )
         if not reply:
             raise RuntimeError("no AI provider configured")
+        # A client or operator may change the plan while the model is drafting.
+        # Do not send a reminder generated for a conversation that has moved on.
+        await session.refresh(lead)
+        await session.refresh(state)
+        if await touch_schedule.cancel_if_new_inbound(session, lead, stage, state):
+            await idempotency.fail(session, claim_id, "Client replied while drafting")
+            return TouchOutcome("skipped", "client replied while drafting")
+        current_incoming = as_utc(state.last_incoming_at) if state.last_incoming_at else None
+        if (
+            lead.ai_paused
+            or lead.stage_id != stage.id
+            or lead.status != "OPEN"
+            or state.next_attempt_at is None
+            or as_utc(state.next_attempt_at) != expected_due
+            or current_incoming != expected_incoming
+        ):
+            await idempotency.fail(
+                session, claim_id, "Touch cancelled: plan changed while drafting"
+            )
+            return TouchOutcome("skipped", "plan changed while drafting")
         attachment = (
             await _first_contact_attachment(session, organization_id, contact.id)
             if is_first_contact
@@ -490,7 +518,7 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
             )
         else:
             await touch_schedule.schedule_after_success(
-                session, lead, stage, sent_at=utcnow(), source="AI"
+                session, lead, stage, sent_at=utcnow(), source="AI", is_initial=is_first_contact
             )
     outcome_status = "drafted" if org_settings.drafts_only else "sent"
     activity.record(
@@ -501,7 +529,7 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         phone=contact.phone,
         stage=stage.name,
         goal=config.goal,
-        strategy=list(config.strategy_steps),
+        strategy=[],
         conditions=conditions,
         instructions=instructions_text,
         reply=reply,
@@ -529,13 +557,22 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
                 .outerjoin(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
                 .where(
                     Lead.status == "OPEN",
+                    Lead.ai_paused.is_(False),
+                    PipelineStage.type == "OPEN",
                     Lead.contact_id.is_not(None),
                     or_(
                         LeadAutopilotState.id.is_(None),
-                        LeadAutopilotState.scheduled_for.is_(None),
+                        (
+                            LeadAutopilotState.touch_status.in_([touch_schedule.PLANNED, touch_schedule.RETRY])
+                            & or_(LeadAutopilotState.scheduled_for.is_(None), LeadAutopilotState.next_attempt_at.is_(None))
+                        ),
+                        (
+                            (LeadAutopilotState.touch_status == touch_schedule.PAUSED)
+                            & (LeadAutopilotState.followup_plan["pause_scope"].as_string() == "stage")
+                        ),
                     ),
                 )
-                .order_by(Lead.created_at)
+                .order_by(LeadAutopilotState.id.is_not(None), LeadAutopilotState.updated_at, Lead.created_at)
                 .limit(limit * 2)
             )
         ).all()
@@ -554,7 +591,14 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
                     Lead.status == "OPEN",
                     Lead.ai_paused.is_(False),
                     Lead.contact_id.is_not(None),
-                    LeadAutopilotState.touch_status.in_([touch_schedule.PLANNED, touch_schedule.RETRY]),
+                    LeadAutopilotState.touch_status.in_(
+                        [
+                            touch_schedule.PLANNED,
+                            touch_schedule.RETRY,
+                            touch_schedule.DELETE_PENDING,
+                            touch_schedule.ARCHIVE_PENDING,
+                        ]
+                    ),
                     LeadAutopilotState.next_attempt_at.is_not(None),
                     LeadAutopilotState.next_attempt_at <= utcnow(),
                 )
@@ -585,17 +629,34 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
     drafted = 0
     skipped = 0
     failed = 0
+    deleted = 0
+    archived = 0
     for lead_id, organization_id in candidates:
         try:
             outcome = await run_touch(session, organization_id, lead_id)
-        except Exception:  # noqa: BLE001 - one bad lead must not stop the batch
+        except Exception as exc:  # noqa: BLE001 - one bad lead must not stop the batch
             await session.rollback()
+            state = await session.scalar(select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead_id))
+            if state is not None and state.touch_status in {touch_schedule.PLANNED, touch_schedule.RETRY}:
+                await touch_schedule.record_failure(session, state, str(exc))
+                await session.commit()
             failed += 1
             continue
         if outcome.status == "sent":
             sent += 1
         elif outcome.status == "drafted":
             drafted += 1
+        elif outcome.status == "deleted":
+            deleted += 1
+        elif outcome.status == "archived":
+            archived += 1
         else:
             skipped += 1
-    return {"sent": sent, "drafted": drafted, "skipped": skipped, "failed": failed}
+    return {
+        "sent": sent,
+        "drafted": drafted,
+        "skipped": skipped,
+        "failed": failed,
+        "deleted": deleted,
+        "archived": archived,
+    }

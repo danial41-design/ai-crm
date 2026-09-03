@@ -1,757 +1,289 @@
 "use client";
 
 import { Loader2, Plus, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ActionSelect, CustomSelect } from "@/components/ui/custom-select";
 import type {
-  RequiredField,
-  ScenarioRule,
-  Stage,
-  StageAgentConfig,
-  StageVocabulary,
+  FollowupDefaults, ScenarioNextAction, ScenarioRule, Stage, StageAgentConfig, StageVocabulary,
 } from "@/lib/contracts";
 
-const SCOPE_LABELS: Record<string, string> = {
-  organization: "организация (навсегда)",
-  contact: "контакт (навсегда)",
-  lead: "сделка (только эта)",
+const TRIGGERS: Record<string, string> = {
+  price_requested: "Просит цену или расчёт",
+  materials_requested: "Просит прайс, презентацию или материалы",
+  high_interest: "Есть интерес / хочет обсудить",
+  trial_agreed: "Согласен на демо, встречу или созвон",
+  objection: "Возражение или сомнение",
+  will_review: "Посмотрит позже",
+  no_current_need: "Сейчас нет потребности",
+  reschedule_requested: "Просит перенести разговор",
+  client_time_requested: "Просит написать в указанную дату / время",
+  hard_refusal: "Явный отказ",
+  never_contact: "Просит больше не писать",
+  wrong_contact: "Неверный контакт",
+  acknowledgement: "Короткий ответ: «ок», «понял», «спасибо»",
+  neutral: "Нейтральный вопрос или сообщение",
+  facts_learned: "Сообщил важную информацию",
+  moved_closed: "Сделка уже закрыта",
 };
-
-const ACTION_LABELS: Record<string, string> = {
-  reply: "ответить",
-  send_template: "отправить шаблон",
-  reply_stop: "ответить и остановиться",
-  stop: "остановиться молча",
-  silent: "промолчать",
-  defer: "отложить ответ",
-  dont_rush: "не торопить",
-  progressive: "постепенно",
-  handoff: "передать человеку",
+const NEXT_ACTIONS: Record<ScenarioNextAction, string> = {
+  after_delay: "Написать через X минут",
+  stage_interval: "Продолжить по интервалу этапа",
+  progressive: "Касаться прогрессивно",
+  client_time: "Написать в указанную клиентом дату",
+  transition: "Переход",
+  stop: "Не планировать касания",
 };
+const STOP_RESPONSES = new Set(["stop", "reply_stop", "handoff"]);
+const STOP_TRIGGERS = new Set(["hard_refusal", "never_contact", "wrong_contact", "moved_closed"]);
+const field = "min-w-0 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong";
+const label = "block space-y-1 text-[12px] text-muted";
 
-const SAFETY_ACTIONS = ["stop", "reply_stop", "handoff", "silent"] as const;
-
-function emptyRequiredField(): RequiredField {
-  return {
-    key: "",
-    label: "",
-    scope: "lead",
-    question: "",
-    question_key: "",
-    priority: 100,
-    accept_inferred: false,
-    min_confidence: 0.8,
-    clarify_conflict: false,
-    askable: true,
-  };
+function normalizeRule(rule: ScenarioRule): ScenarioRule {
+  const action = ["dont_rush", "progressive", "defer"].includes(rule.action) ? "reply" : rule.action;
+  const stopped = STOP_RESPONSES.has(action) || STOP_TRIGGERS.has(rule.trigger);
+  const next_action = stopped ? "stop" : rule.next_action ?? (rule.target_stage ? "transition" : "stage_interval");
+  return { ...rule, action, next_action, target_stage: next_action === "transition" ? rule.target_stage : null };
 }
-
-function emptyScenarioRule(): ScenarioRule {
-  return {
-    trigger: "neutral",
-    action: "reply",
-    template: null,
-    target_stage: null,
-    schedule: { mode: "preserve", delay_value: null, delay_unit: null, sequence: [] },
-    instruction: "",
-  };
+function newRule(trigger: string): ScenarioRule {
+  return normalizeRule({
+    trigger,
+    action: STOP_TRIGGERS.has(trigger) || ["acknowledgement", "client_time_requested"].includes(trigger)
+      ? "silent" : "reply",
+    next_action: trigger === "client_time_requested" ? "client_time" : "stage_interval",
+    template: null, target_stage: null,
+    schedule: { mode: "preserve", delay_value: null, delay_unit: null, sequence: [] }, instruction: "",
+  });
 }
-
-function input(className = "") {
-  return `rounded-lg border border-line bg-subtle px-2.5 py-1.5 text-[13px] text-fg outline-none focus:border-line-strong ${className}`;
+function defaultRules(): ScenarioRule[] {
+  return Object.keys(TRIGGERS).filter((key) => !["facts_learned", "moved_closed"].includes(key)).map(newRule);
+}
+function customEventId(): string {
+  return "event_" + Array.from(crypto.getRandomValues(new Uint32Array(4)),
+    (part) => part.toString(16).padStart(8, "0")).join("");
+}
+function eventText(rule: ScenarioRule): string {
+  return rule.event_description || TRIGGERS[rule.trigger] ||
+    (rule.trigger.startsWith("event_") ? "" : rule.trigger.replaceAll("_", " "));
+}
+function savedRule(rule: ScenarioRule): ScenarioRule {
+  const normalized = normalizeRule(rule);
+  const description = eventText(rule).trim();
+  return { ...normalized, event_description: description === TRIGGERS[rule.trigger] ? "" : description };
+}
+function cleanTouchForSave(touch: StageAgentConfig["touch"]) {
+  const { initial_delay_minutes: _removedFirstTouchDelay, ...saved } = touch as typeof touch & {
+    initial_delay_minutes?: unknown;
+  };
+  // The stage now has one fixed interval in days. Clearing historical ladders
+  // makes delay_hours the only schedule source after the next save.
+  return { ...saved, sequence_days: [], quiet_hours: null };
 }
 
 export function StageAgentEditorModal({
-  stage,
-  siblingStageNames,
-  vocabulary,
-  onClose,
-  onSaved,
+  stage, siblingStageNames, vocabulary, onClose, onSaved,
 }: {
-  stage: Stage;
-  siblingStageNames: string[];
-  vocabulary: StageVocabulary;
-  onClose: () => void;
-  onSaved: (stage: Stage) => void;
+  stage: Stage; siblingStageNames: string[]; vocabulary: StageVocabulary;
+  onClose: () => void; onSaved: (stage: Stage) => void;
 }) {
   const initial = (stage.settings?.ai as StageAgentConfig | undefined) ?? vocabulary.defaults;
-  const [config, setConfig] = useState<StageAgentConfig>(initial);
+  const [config, setConfig] = useState<StageAgentConfig>(() => ({
+    ...vocabulary.defaults, ...initial, touch: { ...vocabulary.defaults.touch, ...initial.touch },
+    scenarios: initial.scenarios?.length ? initial.scenarios.map(normalizeRule) : defaultRules(),
+  }));
+  const [defaults, setDefaults] = useState<FollowupDefaults | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
+  useEffect(() => {
+    let current = true;
+    api<{ autopilot: FollowupDefaults }>("/organizations/current")
+      .then((result) => { if (current) setDefaults(result.autopilot); })
+      .catch(() => { /* General settings remain available in their own tab. */ });
+    return () => { current = false; };
+  }, []);
   function update(patch: Partial<StageAgentConfig>) {
-    setConfig((current) => ({ ...current, ...patch }));
+    setConfig((previous) => ({ ...previous, ...patch }));
   }
-
-  function updateField(index: number, patch: Partial<RequiredField>) {
-    setConfig((current) => ({
-      ...current,
-      required_fields: current.required_fields.map((item, i) =>
-        i === index ? { ...item, ...patch } : item,
-      ),
-    }));
-  }
-
   function updateRule(index: number, patch: Partial<ScenarioRule>) {
-    setConfig((current) => ({
-      ...current,
-      scenarios: current.scenarios.map((item, i) => (i === index ? { ...item, ...patch } : item)),
+    setConfig((previous) => ({
+      ...previous,
+      scenarios: previous.scenarios.map((rule, i) => i === index ? normalizeRule({ ...rule, ...patch }) : rule),
     }));
   }
-
-  async function save() {
+  function updateEvent(index: number, description: string) {
+    const rule = config.scenarios[index];
+    // Renaming a built-in event must not keep its old classification semantics.
+    updateRule(index, {
+      trigger: TRIGGERS[rule.trigger] ? customEventId() : rule.trigger,
+      event_description: description,
+    });
+  }
+  function describeNext(rule: ScenarioRule): string {
+    switch (rule.next_action) {
+      case "after_delay":
+        return "Без ответа клиента: одно касание через " + (defaults?.followup_delay_minutes ?? "X") + " мин., затем интервалы и лимит этапа.";
+      case "progressive":
+        return defaults
+          ? "Без ответа: интервалы " + defaults.progressive_intervals_days.join(" → ") +
+            " дн. от предыдущего успешного касания. " +
+            (defaults.delete_after_progressive ? "После последнего — ожидание " + defaults.progressive_final_wait_days + " дн., затем удаление лида." : "После последнего — остановка касаний.")
+          : "Интервалы, срок ожидания и удаление задаются в общих настройках.";
+      case "client_time":
+        return "Дата извлекается из сообщения клиента. Если она непонятна, касание не назначается. После отправки — интервалы этапа.";
+      case "transition":
+        return "Только выбранный этап; дальше действуют его настройки. Разрешение на переход проверяет backend.";
+      case "stop":
+        return STOP_RESPONSES.has(rule.action) || STOP_TRIGGERS.has(rule.trigger)
+          ? "ИИ и все касания выключаются для этого лида."
+          : "Новых касаний не будет; ИИ продолжит отвечать, если клиент напишет сам.";
+      default:
+        return config.touch.max_touches === 0 ? "Напоминания выключены: лимит равен 0." : "Если клиент не ответил: писать каждые " + Math.max(1, Math.round(config.touch.delay_hours / 24)) + " дн., всего не более " + config.touch.max_touches + " сообщений. Затем прекратить напоминания; лид не удалять. Часы отправки — из общих настроек.";
+    }
+  }
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
     if (busy) return;
-    setBusy(true);
-    setError("");
+    if (config.scenarios.some((rule) => rule.next_action === "transition" && !rule.target_stage)) {
+      setError("Для каждого действия «Переход» выберите целевой этап."); return;
+    }
+    if (new Set(config.scenarios.map((rule) => rule.trigger)).size !== config.scenarios.length) {
+      setError("Один триггер не может встречаться в нескольких сценариях."); return;
+    }
+    const descriptions = config.scenarios.map((rule) => eventText(rule).trim().replace(/\s+/g, " ").toLocaleLowerCase());
+    if (descriptions.some((text) => !text)) {
+      setError("Опишите событие для каждого сценария."); return;
+    }
+    if (new Set(descriptions).size !== descriptions.length) {
+      setError("Одинаковое событие не должно иметь несколько сценариев."); return;
+    }
+    setBusy(true); setError("");
     try {
-      const updated = await api<Stage>(`/pipelines/stages/${stage.id}`, {
+      const updated = await api<Stage>("/pipelines/stages/" + stage.id, {
         method: "PATCH",
         body: JSON.stringify({
-          settings: { ...stage.settings, ai: config },
-          reason: "Updated AI stage configuration",
+          settings: { ...stage.settings, ai: {
+            ...config, required_fields: [],
+            strategy_steps: [],
+            scenarios: config.scenarios.map(savedRule),
+            touch: cleanTouchForSave(config.touch),
+            transition: { ...config.transition, on_complete: "stay", target_stage: null,
+              require_all_fields: false, require_confirmation: false },
+          } },
+          reason: "Updated explicit scenario responses and follow-up actions",
         }),
       });
       onSaved(updated);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Сохранить настройки не удалось.");
-    } finally {
-      setBusy(false);
-    }
+      setError(reason instanceof Error ? reason.message : "Не удалось сохранить настройки.");
+    } finally { setBusy(false); }
   }
-
-  const safetyTriggers = new Set(
-    vocabulary.triggers.filter((item) => item.safety).map((item) => item.value),
-  );
-
   return (
     <div className="fixed inset-0 z-[70] grid place-items-center bg-black/55 p-4 backdrop-blur-sm">
-      <section
-        role="dialog"
-        aria-modal="true"
-        className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-raised"
-      >
-        <div className="flex items-center justify-between border-b border-line p-5">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wide text-muted">
-              Настройки ИИ · этап
-            </p>
-            <h2 className="text-[17px] font-bold text-heading">{stage.name}</h2>
-          </div>
-          <button
-            aria-label="Закрыть"
-            onClick={onClose}
-            disabled={busy}
-            className="rounded-lg p-2 text-muted hover:bg-hovered hover:text-fg"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 space-y-5 overflow-auto p-5">
-          <div className="flex flex-wrap gap-4">
+      <form onSubmit={(event) => void save(event)} role="dialog" aria-modal="true" aria-labelledby="stage-agent-title"
+        className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-raised">
+        <header className="flex items-center justify-between border-b border-line p-5">
+          <div><p className="text-[11px] font-bold uppercase tracking-wide text-muted">Настройки ИИ · этап</p>
+            <h2 id="stage-agent-title" className="text-[17px] font-bold text-heading">{stage.name}</h2></div>
+          <button type="button" aria-label="Закрыть" onClick={onClose} disabled={busy} className="rounded-lg p-2 text-muted hover:bg-hovered"><X size={18} /></button>
+        </header>
+        <div className="custom-scrollbar min-h-0 min-w-0 flex-1 space-y-5 overflow-y-auto p-5">
+          <section className="flex flex-wrap items-end gap-x-5 gap-y-3 rounded-xl border border-line p-4">
             <label className="flex items-center gap-2 text-[13px] font-semibold">
-              <input
-                type="checkbox"
-                checked={config.ai_enabled}
-                onChange={(e) => update({ ai_enabled: e.target.checked })}
-              />
-              ИИ ведёт этот этап
+              <input type="checkbox" checked={config.ai_enabled} onChange={(e) => update({ ai_enabled: e.target.checked })} />Автоответы
             </label>
             <label className="flex items-center gap-2 text-[13px] font-semibold">
-              <input
-                type="checkbox"
-                checked={config.questions_enabled}
-                onChange={(e) => update({ questions_enabled: e.target.checked })}
-              />
-              Может задавать уточняющие вопросы
+              <input type="checkbox" checked={config.touch.enabled} onChange={(e) => update({ touch: { ...config.touch, enabled: e.target.checked } })} />Плановые касания
             </label>
-          </div>
-
-          {config.ai_enabled && (
-            <>
-              <div>
-                <label className="text-[12px] font-bold uppercase tracking-wide text-muted">
-                  Цель этапа
-                </label>
-                <textarea
-                  rows={2}
-                  value={config.goal}
-                  onChange={(e) => update({ goal: e.target.value })}
-                  placeholder="Что ИИ должен получить от клиента на этом этапе"
-                  className={input("mt-1 w-full")}
-                />
-              </div>
-
-              <StrategySteps
-                steps={config.strategy_steps}
-                onChange={(strategy_steps) => update({ strategy_steps })}
-                limit={vocabulary.limits.strategy_steps}
-              />
-
-              <RequiredFields
-                fields={config.required_fields}
-                onChange={(required_fields) => update({ required_fields })}
-                onUpdate={updateField}
-                onAdd={() =>
-                  update({ required_fields: [...config.required_fields, emptyRequiredField()] })
-                }
-                limit={vocabulary.limits.required_fields}
-              />
-
-              <Scenarios
-                rules={config.scenarios}
-                onChange={(scenarios) => update({ scenarios })}
-                onUpdate={updateRule}
-                onAdd={() => update({ scenarios: [...config.scenarios, emptyScenarioRule()] })}
-                vocabulary={vocabulary}
-                safetyTriggers={safetyTriggers}
-                siblingStageNames={siblingStageNames}
-                limit={vocabulary.limits.scenarios}
-              />
-
-              <Transition
-                value={config.transition}
-                onChange={(transition) => update({ transition })}
-                onComplete={vocabulary.on_complete}
-                siblingStageNames={siblingStageNames}
-              />
-
-              <Touch value={config.touch} onChange={(touch) => update({ touch })} />
-            </>
-          )}
-
-          {error && (
-            <p className="rounded-xl border border-danger-border bg-danger-soft p-3 text-[13px] text-danger">
-              {error}
-            </p>
-          )}
-        </div>
-
-        <div className="flex justify-end gap-2 border-t border-line p-5">
-          <button
-            onClick={onClose}
-            disabled={busy}
-            className="rounded-xl border border-line px-4 py-2.5 text-[13px] font-semibold hover:bg-hovered"
-          >
-            Отмена
-          </button>
-          <button
-            onClick={() => void save()}
-            disabled={busy}
-            className="inline-flex items-center gap-2 rounded-xl bg-solid px-4 py-2.5 text-[13px] font-bold text-solid-fg hover:bg-solid-hover disabled:opacity-60"
-          >
-            {busy && <Loader2 className="animate-spin" size={15} />}
-            Сохранить
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function StrategySteps({
-  steps,
-  onChange,
-  limit,
-}: {
-  steps: string[];
-  onChange: (steps: string[]) => void;
-  limit: number;
-}) {
-  return (
-    <div>
-      <label className="text-[12px] font-bold uppercase tracking-wide text-muted">
-        Стратегия (шаги по порядку)
-      </label>
-      <div className="mt-1 space-y-1.5">
-        {steps.map((step, index) => (
-          <div key={index} className="flex gap-2">
-            <input
-              value={step}
-              onChange={(e) =>
-                onChange(steps.map((item, i) => (i === index ? e.target.value : item)))
-              }
-              className={input("flex-1")}
-            />
-            <button
-              type="button"
-              aria-label="Удалить шаг"
-              onClick={() => onChange(steps.filter((_, i) => i !== index))}
-              className="rounded-lg border border-line px-2 text-muted hover:bg-hovered"
-            >
-              <Trash2 size={14} />
-            </button>
-          </div>
-        ))}
-      </div>
-      {steps.length < limit && (
-        <button
-          type="button"
-          onClick={() => onChange([...steps, ""])}
-          className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline"
-        >
-          <Plus size={13} /> Добавить шаг
-        </button>
-      )}
-    </div>
-  );
-}
-
-function RequiredFields({
-  fields,
-  onChange,
-  onUpdate,
-  onAdd,
-  limit,
-}: {
-  fields: RequiredField[];
-  onChange: (fields: RequiredField[]) => void;
-  onUpdate: (index: number, patch: Partial<RequiredField>) => void;
-  onAdd: () => void;
-  limit: number;
-}) {
-  return (
-    <div>
-      <label className="text-[12px] font-bold uppercase tracking-wide text-muted">
-        Какие данные нужно узнать
-      </label>
-      <div className="mt-1 space-y-3">
-        {fields.map((field, index) => (
-          <div key={index} className="space-y-2 rounded-xl border border-line p-3">
-            <div className="flex gap-2">
-              <input
-                value={field.label}
-                onChange={(e) => onUpdate(index, { label: e.target.value })}
-                placeholder="Название, например «Бюджет»"
-                className={input("flex-1")}
-              />
-              <select
-                value={field.scope}
-                onChange={(e) =>
-                  onUpdate(index, { scope: e.target.value as RequiredField["scope"] })
-                }
-                className={input()}
-              >
-                {Object.entries(SCOPE_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                aria-label="Удалить поле"
-                onClick={() => onChange(fields.filter((_, i) => i !== index))}
-                className="rounded-lg border border-line px-2 text-muted hover:bg-hovered"
-              >
-                <Trash2 size={14} />
+            <label className={`${label} min-w-48`}>Остановиться после напоминаний
+              <input type="number" min={0} max={20} value={config.touch.max_touches}
+                onChange={(e) => update({ touch: { ...config.touch, max_touches: Number(e.target.value) } })} className={field} />
+            </label>
+            <p className="basis-full text-[12px] text-muted">Автоответы отвечают на входящие сообщения. Плановые касания пишут первыми по интервалу этапа. Это независимые переключатели.</p>
+          </section>
+          <label className={label}>Цель этапа
+            <textarea rows={2} required={config.ai_enabled || config.touch.enabled} maxLength={500} value={config.goal}
+              onChange={(e) => update({ goal: e.target.value })} className={field} />
+          </label>
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-[14px] font-bold text-heading">Сценарии: ответ сейчас и действие дальше</h3>
+              <button type="button" className="text-[12px] font-semibold text-accent hover:underline"
+                onClick={() => update({ scenarios: [...config.scenarios, ...defaultRules().filter((rule) => !config.scenarios.some((existing) => existing.trigger === rule.trigger))].slice(0, vocabulary.limits.scenarios) })}>
+                Добавить недостающие базовые
               </button>
             </div>
-            <textarea
-              rows={1}
-              value={field.question}
-              onChange={(e) => onUpdate(index, { question: e.target.value })}
-              placeholder="Текст вопроса клиенту"
-              className={input("w-full")}
-            />
-            <div className="flex flex-wrap items-center gap-3 text-[12px] text-muted">
-              <label className="flex items-center gap-1.5">
-                Приоритет
-                <input
-                  type="number"
-                  min={1}
-                  max={1000}
-                  value={field.priority}
-                  onChange={(e) => onUpdate(index, { priority: Number(e.target.value) })}
-                  className={input("w-16")}
-                />
-              </label>
-              {/* The key names the stored fact and must stay stable when the
-                  wording changes, so it stays editable -- but as the technical
-                  detail it is, not as the field's name. */}
-              <label className="flex items-center gap-1.5" title="Служебный ключ факта">
-                Ключ
-                <input
-                  value={field.key}
-                  onChange={(e) => onUpdate(index, { key: e.target.value })}
-                  placeholder="budget"
-                  className={input("w-36 font-mono")}
-                />
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={field.askable}
-                  onChange={(e) => onUpdate(index, { askable: e.target.checked })}
-                />
-                Можно спросить
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={field.accept_inferred}
-                  onChange={(e) => onUpdate(index, { accept_inferred: e.target.checked })}
-                />
-                Достаточно догадки ИИ
-              </label>
-              {field.accept_inferred && (
-                <label className="flex items-center gap-1.5">
-                  Уверенность от
-                  <input
-                    type="number"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={field.min_confidence}
-                    onChange={(e) => onUpdate(index, { min_confidence: Number(e.target.value) })}
-                    className={input("w-16")}
+            <p className="text-[12px] text-muted">X минут и прогрессивные интервалы меняются в «Общие настройки → Действия ИИ после сценария». Любой ответ клиента отменяет предыдущую цепочку и удаление.</p>
+            <p className="text-[12px] text-muted">Опишите, как понять событие, и приведите примеры фраз клиента. ИИ сопоставляет их по смыслу. Если подходят несколько сценариев, выбирается самый конкретный, а при равном совпадении — первый в списке.</p>
+            {config.scenarios.map((rule, index) => {
+              const isHandoffTrigger = STOP_TRIGGERS.has(rule.trigger);
+              const stopped = isHandoffTrigger || STOP_RESPONSES.has(rule.action);
+              return <div key={index} className="space-y-3 rounded-xl border border-line p-3">
+                <div className="grid items-end gap-3 md:grid-cols-[1.25fr_1fr_1.15fr_auto]">
+                  <label className={label}>Как ИИ поймёт событие
+                    <textarea rows={3} required maxLength={500} value={eventText(rule)}
+                      placeholder="Например: возражает о цене — «дорого», «есть дешевле», просит скидку."
+                      onChange={(e) => updateEvent(index, e.target.value)} className={field} />
+                  </label>
+                  <label className={label}>Ответ сейчас
+                    <ActionSelect
+                      value={rule.action}
+                      onChange={(newAction) => updateRule(index, {
+                        action: newAction as ScenarioRule["action"],
+                        template: newAction === "send_template" ? rule.template : null,
+                      })}
+                      allowedActions={isHandoffTrigger
+                        ? ["reply_stop", "stop", "handoff", "silent"]
+                        : undefined}
+                    />
+                  </label>
+                  <label className={label}>Действие ИИ дальше
+                    <CustomSelect
+                      value={rule.next_action ?? "stage_interval"}
+                      disabled={stopped}
+                      onChange={(newAction) => updateRule(index, {
+                        next_action: newAction as ScenarioNextAction,
+                        target_stage: newAction === "transition" ? rule.target_stage : null,
+                      })}
+                      options={Object.entries(NEXT_ACTIONS).map(([value, label]) => ({ value, label }))}
+                    />
+                  </label>
+                  <button type="button" aria-label="Удалить сценарий"
+                    onClick={() => update({ scenarios: config.scenarios.filter((_, i) => i !== index) })}
+                    className="rounded-lg border border-line p-2.5 text-muted hover:bg-hovered"><Trash2 size={15} /></button>
+                </div>
+                {rule.next_action === "transition" && !stopped && <label className={label}>Перевести на этап
+                  <CustomSelect
+                    value={rule.target_stage ?? ""}
+                    placeholder="Выберите этап"
+                    onChange={(targetStage) => updateRule(index, { target_stage: targetStage || null })}
+                    options={siblingStageNames.map((name) => ({ value: name, label: name }))}
                   />
-                </label>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-      {fields.length < limit && (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline"
-        >
-          <Plus size={13} /> Добавить поле
-        </button>
-      )}
-    </div>
-  );
-}
-
-function Scenarios({
-  rules,
-  onChange,
-  onUpdate,
-  onAdd,
-  vocabulary,
-  safetyTriggers,
-  siblingStageNames,
-  limit,
-}: {
-  rules: ScenarioRule[];
-  onChange: (rules: ScenarioRule[]) => void;
-  onUpdate: (index: number, patch: Partial<ScenarioRule>) => void;
-  onAdd: () => void;
-  vocabulary: StageVocabulary;
-  safetyTriggers: Set<string>;
-  siblingStageNames: string[];
-  limit: number;
-}) {
-  return (
-    <div>
-      <label className="text-[12px] font-bold uppercase tracking-wide text-muted">
-        Сценарии (реакция на событие)
-      </label>
-      <div className="mt-1 space-y-3">
-        {rules.map((rule, index) => {
-          const isSafety = safetyTriggers.has(rule.trigger);
-          const availableActions = isSafety
-            ? vocabulary.actions.filter((item) => SAFETY_ACTIONS.includes(item.value as never))
-            : vocabulary.actions;
-          return (
-            <div key={index} className="space-y-2 rounded-xl border border-line p-3">
-              <div className="flex flex-wrap gap-2">
-                <input
-                  list="stage-agent-triggers"
-                  value={rule.trigger}
-                  onChange={(e) => updateTriggerAndAction(e.target.value)}
-                  placeholder="событие (например price_requested)"
-                  className={input("flex-1")}
-                />
-                <select
-                  value={rule.action}
-                  onChange={(e) =>
-                    onUpdate(index, {
-                      action: e.target.value as ScenarioRule["action"],
-                      template: e.target.value === "send_template" ? rule.template : null,
-                    })
-                  }
-                  className={input()}
-                >
-                  {availableActions.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {ACTION_LABELS[item.value] ?? item.value}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  aria-label="Удалить сценарий"
-                  onClick={() => onChange(rules.filter((_, i) => i !== index))}
-                  className="rounded-lg border border-line px-2 text-muted hover:bg-hovered"
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-              {isSafety && (
-                <p className="text-[11px] text-warn">
-                  Это событие означает отказ клиента — доступны только действия, останавливающие
-                  диалог.
-                </p>
-              )}
-              {rule.action === "send_template" && (
-                <input
-                  value={rule.template ?? ""}
-                  onChange={(e) => onUpdate(index, { template: e.target.value })}
-                  placeholder="Имя шаблона сообщений"
-                  className={input("w-full")}
-                />
-              )}
-              {(rule.action === "reply_stop" || rule.action === "handoff") && (
-                <textarea
-                  rows={1}
-                  value={rule.instruction}
-                  onChange={(e) => onUpdate(index, { instruction: e.target.value })}
-                  placeholder="Что написать клиенту перед остановкой (необязательно)"
-                  className={input("w-full")}
-                />
-              )}
-              {!SAFETY_ACTIONS.includes(rule.action as never) && (
-                <select
-                  value={rule.target_stage ?? ""}
-                  onChange={(e) => onUpdate(index, { target_stage: e.target.value || null })}
-                  className={input("w-full")}
-                >
-                  <option value="">Не переводить на другой этап</option>
-                  {siblingStageNames.map((name) => (
-                    <option key={name} value={name}>
-                      Перевести на «{name}»
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          );
-
-          function updateTriggerAndAction(trigger: string) {
-            const nowSafety = safetyTriggers.has(trigger);
-            onUpdate(index, {
-              trigger,
-              action: nowSafety && !SAFETY_ACTIONS.includes(rule.action as never)
-                ? "stop"
-                : rule.action,
-            });
-          }
-        })}
-      </div>
-      <datalist id="stage-agent-triggers">
-        {vocabulary.triggers.map((item) => (
-          <option key={item.value} value={item.value} />
-        ))}
-      </datalist>
-      {rules.length < limit && (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline"
-        >
-          <Plus size={13} /> Добавить сценарий
-        </button>
-      )}
-    </div>
-  );
-}
-
-function Transition({
-  value,
-  onChange,
-  onComplete,
-  siblingStageNames,
-}: {
-  value: StageAgentConfig["transition"];
-  onChange: (value: StageAgentConfig["transition"]) => void;
-  onComplete: Array<"next" | "stay" | "manual">;
-  siblingStageNames: string[];
-}) {
-  const labels: Record<string, string> = {
-    next: "перевести на следующий этап",
-    stay: "оставить на этом этапе",
-    manual: "решает человек",
-  };
-  return (
-    <div>
-      <label className="text-[12px] font-bold uppercase tracking-wide text-muted">
-        Когда все данные собраны
-      </label>
-      <div className="mt-1 flex flex-wrap gap-2">
-        <select
-          value={value.on_complete}
-          onChange={(e) =>
-            onChange({ ...value, on_complete: e.target.value as typeof value.on_complete })
-          }
-          className={input()}
-        >
-          {onComplete.map((item) => (
-            <option key={item} value={item}>
-              {labels[item] ?? item}
-            </option>
-          ))}
-        </select>
-        {value.on_complete !== "stay" && (
-          <select
-            value={value.target_stage ?? ""}
-            onChange={(e) => onChange({ ...value, target_stage: e.target.value || null })}
-            className={input()}
-          >
-            <option value="">По порядку этапов</option>
-            {siblingStageNames.map((name) => (
-              <option key={name} value={name}>
-                Конкретно: «{name}»
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-      <div className="mt-2 flex flex-wrap gap-4 text-[12px] text-muted">
-        <label className="flex items-center gap-1.5">
-          <input
-            type="checkbox"
-            checked={value.require_all_fields}
-            onChange={(e) => onChange({ ...value, require_all_fields: e.target.checked })}
-          />
-          Только когда собраны все обязательные данные
-        </label>
-        <label className="flex items-center gap-1.5">
-          <input
-            type="checkbox"
-            checked={value.require_confirmation}
-            onChange={(e) => onChange({ ...value, require_confirmation: e.target.checked })}
-          />
-          Подтверждение человека перед переводом
-        </label>
-      </div>
-    </div>
-  );
-}
-
-function Touch({
-  value,
-  onChange,
-}: {
-  value: StageAgentConfig["touch"];
-  onChange: (value: StageAgentConfig["touch"]) => void;
-}) {
-  return (
-    <div>
-      <label className="text-[12px] font-bold uppercase tracking-wide text-muted">
-        Если клиент не отвечает
-      </label>
-      <div className="mt-1 flex flex-wrap items-center gap-3 text-[13px]">
-        <label className="flex items-center gap-1.5">
-          <input
-            type="checkbox"
-            checked={value.enabled}
-            onChange={(e) => onChange({ ...value, enabled: e.target.checked })}
-          />
-          Напоминать первым
-        </label>
-        {value.enabled && (
-          <>
-            <label className="flex items-center gap-1.5 text-muted">
-              первое касание через
-              <input
-                type="number"
-                min={0}
-                value={value.initial_delay_minutes ?? 0}
-                onChange={(e) =>
-                  onChange({ ...value, initial_delay_minutes: Math.max(0, Number(e.target.value)) })
-                }
-                className={input("w-16")}
-              />
-              мин
-            </label>
-            <label className="flex items-center gap-1.5 text-muted">
-              через
-              <input
-                type="number"
-                min={1}
-                value={value.delay_hours}
-                onChange={(e) => onChange({ ...value, delay_hours: Number(e.target.value) })}
-                className={input("w-16")}
-              />
-              ч
-            </label>
-            <label className="flex items-center gap-1.5 text-muted">
-              повторы, дни
-              <input
-                value={(value.sequence_days ?? []).join(", ")}
-                onChange={(e) =>
-                  onChange({
-                    ...value,
-                    sequence_days: e.target.value
-                      .split(",")
-                      .map((item) => Number(item.trim()))
-                      .filter((item) => Number.isInteger(item) && item > 0),
-                  })
-                }
-                placeholder="1, 3, 7, 14"
-                className={input("w-32")}
-              />
-            </label>
-            <label className="flex items-center gap-1.5 text-muted">
-              максимум
-              <input
-                type="number"
-                min={0}
-                max={20}
-                value={value.max_touches}
-                onChange={(e) => onChange({ ...value, max_touches: Number(e.target.value) })}
-                className={input("w-16")}
-              />
-              раз
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={value.quiet_hours !== null}
-                onChange={(e) =>
-                  onChange({ ...value, quiet_hours: e.target.checked ? [22, 9] : null })
-                }
-              />
-              Не писать ночью
-            </label>
-            {value.quiet_hours && (
-              <span className="flex items-center gap-1.5 text-muted">
-                с
-                <input
-                  type="number"
-                  min={0}
-                  max={23}
-                  value={value.quiet_hours[0]}
-                  onChange={(e) =>
-                    onChange({
-                      ...value,
-                      quiet_hours: [Number(e.target.value), value.quiet_hours![1]],
-                    })
-                  }
-                  className={input("w-14")}
-                />
-                до
-                <input
-                  type="number"
-                  min={0}
-                  max={23}
-                  value={value.quiet_hours[1]}
-                  onChange={(e) =>
-                    onChange({
-                      ...value,
-                      quiet_hours: [value.quiet_hours![0], Number(e.target.value)],
-                    })
-                  }
-                  className={input("w-14")}
-                />
-              </span>
-            )}
-          </>
-        )}
-      </div>
+                </label>}
+                {rule.action === "send_template" && <label className={label}>Имя шаблона
+                  <input required value={rule.template ?? ""} onChange={(e) => updateRule(index, { template: e.target.value })} className={field} />
+                </label>}
+                {rule.action === "reply_stop" && <label className={label}>Текст последнего ответа (необязательно)
+                  <input value={rule.instruction} onChange={(e) => updateRule(index, { instruction: e.target.value })} className={field} />
+                </label>}
+                <p className={rule.next_action === "progressive" && defaults?.delete_after_progressive ? "text-[12px] text-warn" : "text-[12px] text-muted"}>{describeNext(rule)}</p>
+              </div>;
+            })}
+            <button type="button" disabled={config.scenarios.length >= vocabulary.limits.scenarios}
+              onClick={() => {
+                update({ scenarios: [...config.scenarios, { ...newRule(customEventId()), event_description: "" }] });
+              }} className="inline-flex items-center gap-1 text-[12px] font-semibold text-accent disabled:opacity-50">
+              <Plus size={14} />Добавить сценарий
+            </button>
+          </section>
+          {error && <p role="alert" className="rounded-xl border border-danger-border bg-danger-soft p-3 text-[13px] text-danger">{error}</p>}
+        </div>
+        <footer className="flex justify-end gap-2 border-t border-line p-5">
+          <button type="button" onClick={onClose} disabled={busy} className="rounded-xl border border-line px-4 py-2.5 text-[13px] font-semibold">Отмена</button>
+          <button type="submit" disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-solid px-4 py-2.5 text-[13px] font-bold text-solid-fg disabled:opacity-60">
+            {busy && <Loader2 className="animate-spin" size={15} />}Сохранить
+          </button>
+        </footer>
+      </form>
     </div>
   );
 }

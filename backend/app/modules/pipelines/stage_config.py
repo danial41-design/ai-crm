@@ -1,10 +1,9 @@
 """Universal AI stage configuration.
 
-This is the tenant-editable contract that tells the autonomous sales agent what to
-do inside one pipeline stage: what it is trying to achieve (``goal``), how it gets
-there (``strategy_steps``), what it must learn before the lead may move on
-(``required_fields``), how it reacts to recognised events (``scenarios``), when it
-may move the card (``transition``) and when it may write first (``touch``).
+This is the tenant-editable contract for stage goals, scenario responses and
+follow-up actions. Company context comes from the organization settings. Legacy
+strategy_steps, required_fields and touch.quiet_hours remain parseable for old
+stored JSON but no longer guide messages, movement or time-window restrictions.
 
 Two rules are load-bearing and deliberately asymmetric:
 
@@ -105,6 +104,7 @@ BUILTIN_TRIGGERS: Final[frozenset[str]] = frozenset(
         "facts_learned",
         "acknowledgement",
         "reschedule_requested",
+        "client_time_requested",
         "wrong_contact",
         "hard_refusal",
         "never_contact",
@@ -203,7 +203,26 @@ class ScenarioRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     trigger: str = Field(pattern=KEY_PATTERN)
+    event_description: str = Field(default="", max_length=500)
     action: ScenarioAction = ScenarioAction.REPLY
+    next_action: Literal[
+        "stage_interval", "after_delay", "progressive", "transition", "stop", "client_time"
+    ] = "stage_interval"
+    after_wait_action: Literal["stage_interval", "progressive"] = "stage_interval"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_next_action(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "event_description" not in value:
+            trigger = str(value.get("trigger") or "")
+            if trigger and trigger not in BUILTIN_TRIGGERS:
+                value = {**value, "event_description": trigger.replace("_", " ")}
+        if isinstance(value, dict) and "next_action" not in value:
+            value = {
+                **value,
+                "next_action": "transition" if value.get("target_stage") else "stage_interval",
+            }
+        return value
 
     #: Template key for ``send_template``; rejected for every other action so a
     #: rule cannot look like it sends an attachment when it does not.
@@ -221,6 +240,19 @@ class ScenarioRule(BaseModel):
 
     @model_validator(mode="after")
     def _check_action(self) -> ScenarioRule:
+        self.event_description = self.event_description.strip()
+        if self.trigger.startswith("event_") and not self.event_description:
+            raise ValueError("Опишите событие, на которое должен реагировать ИИ")
+        if self.trigger in SAFETY_TRIGGERS or self.action.value in _TERMINAL_ACTIONS:
+            self.next_action = "stop"
+            self.target_stage = None
+        elif self.next_action == "transition":
+            if not (self.target_stage or "").strip():
+                raise ValueError("Выберите этап для действия «Переход»")
+            # Old rules used transition as a mutually exclusive scheduling action.
+            self.next_action = "stage_interval"
+        if self.target_stage is not None:
+            self.target_stage = self.target_stage.strip() or None
         if self.action == ScenarioAction.SEND_TEMPLATE and not (self.template or "").strip():
             raise ValueError("action 'send_template' requires a template")
         if self.action != ScenarioAction.SEND_TEMPLATE and self.template:
@@ -276,10 +308,6 @@ class TouchPolicy(BaseModel):
 
     enabled: bool = True
 
-    #: Delay before the first ever outbound contact for a new lead. Follow-up
-    #: intervals remain independent from this setting.
-    initial_delay_minutes: int = Field(default=0, ge=0, le=43_200)
-
     #: Silence after the last message before the agent follows up.
     delay_hours: int = Field(default=24, ge=1, le=8760)
 
@@ -292,10 +320,19 @@ class TouchPolicy(BaseModel):
 
     #: Local-time window in which the agent stays quiet, as ``[start, end]``.
     #: ``[22, 9]`` wraps midnight and is the common case.
+    # Legacy storage compatibility only; proactive hours are organization-wide.
     quiet_hours: tuple[int, int] | None = None
 
     #: Give up on the stage once ``max_touches`` went unanswered.
     stop_after_max: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_removed_first_touch_delay(cls, value: Any) -> Any:
+        """Accept historical stage JSON without restoring a hidden delay."""
+        if isinstance(value, dict) and "initial_delay_minutes" in value:
+            value = {key: item for key, item in value.items() if key != "initial_delay_minutes"}
+        return value
 
     @model_validator(mode="after")
     def _check_quiet_hours(self) -> TouchPolicy:
@@ -317,8 +354,8 @@ class StageConfig(BaseModel):
 
     version: int = Field(default=SCHEMA_VERSION, ge=1)
 
-    #: Master switch. Off means the agent ignores this stage entirely: no replies,
-    #: no questions, no touches, no moves.
+    #: Reactive switch. Off means the agent does not reply to inbound messages;
+    #: planned touches remain governed by ``touch.enabled``.
     ai_enabled: bool = True
 
     #: Some stages should answer scenarios but never start a questionnaire —
@@ -326,6 +363,7 @@ class StageConfig(BaseModel):
     questions_enabled: bool = True
 
     goal: str = Field(default="", max_length=500)
+    # Legacy storage compatibility only; message prompts no longer use these steps.
     strategy_steps: list[str] = Field(default_factory=list, max_length=20)
     required_fields: list[RequiredField] = Field(default_factory=list, max_length=20)
     scenarios: list[ScenarioRule] = Field(default_factory=list, max_length=50)
@@ -334,8 +372,8 @@ class StageConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_consistency(self) -> StageConfig:
-        if self.ai_enabled and not self.goal.strip():
-            raise ValueError("goal is required when ai_enabled is true")
+        if (self.ai_enabled or self.touch.enabled) and not self.goal.strip():
+            raise ValueError("goal is required when auto replies or touches are enabled")
 
         steps = [step.strip() for step in self.strategy_steps]
         if any(not step for step in steps):
@@ -354,6 +392,13 @@ class StageConfig(BaseModel):
         triggers = [rule.trigger for rule in self.scenarios]
         if len(set(triggers)) != len(triggers):
             raise ValueError("scenarios must have unique triggers")
+        descriptions = [
+            " ".join(rule.event_description.casefold().split())
+            for rule in self.scenarios
+            if rule.event_description
+        ]
+        if len(set(descriptions)) != len(descriptions):
+            raise ValueError("Одинаковое описание события не может иметь несколько сценариев")
 
         if self.transition.require_all_fields and not self.required_fields:
             # Not an error: a stage may gate on the goal alone. But a stage that
@@ -480,7 +525,7 @@ def language_rule() -> str:
     """
     return (
         "Language: every piece of text a person will read -- stage names, goals, "
-        "strategy_steps, the questions in required_fields, scenario instructions "
+        "scenario instructions "
         "-- must be written in the same language the business owner used. Field "
         "names and enum values stay exactly as specified."
     )
@@ -512,8 +557,12 @@ def consistency_rules() -> str:
         "within a stage. Because the key is a Latin-script identifier, always "
         "give the field a 'label' as well: the same thing named in the owner's "
         "own language, which is what the editor shows them.\n"
-        "- strategy_steps must be non-empty strings and unique within a stage.\n"
+        "- strategy_steps is obsolete: always leave it empty.\n"
+        "- touch.quiet_hours is obsolete: always set it to null. Proactive hours "
+        "come from the organization settings; reactive replies work 24/7.\n"
         "- scenarios[].trigger must be unique within a stage.\n"
+        "- scenarios[].event_description describes when the event matches, with examples. "
+        "Custom event_* triggers require a non-empty description (up to 500 characters).\n"
         "- scenarios[].template may be set only when that scenario's action is "
         "'send_template', and 'send_template' requires a non-empty template.\n"
         "- These triggers are safety triggers and end the conversation: "

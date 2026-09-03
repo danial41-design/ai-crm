@@ -19,7 +19,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext
-from app.models import AutopilotDraft, AutopilotDraftStatus, Contact, KnowledgeAsset, Lead, PipelineStage
+from app.models import (
+    AutopilotDraft,
+    AutopilotDraftStatus,
+    Contact,
+    KnowledgeAsset,
+    Lead,
+    PipelineStage,
+)
 from app.modules.engine import schedule as touch_schedule
 from app.modules.messages.schemas import MessageSend
 from app.modules.messages.service import send_message
@@ -122,9 +129,7 @@ async def _load_pending(
     return draft
 
 
-async def send_draft(
-    session: AsyncSession, actor: ActorContext, draft_id: UUID
-) -> AutopilotDraft:
+async def send_draft(session: AsyncSession, actor: ActorContext, draft_id: UUID) -> AutopilotDraft:
     draft = await _load_pending(session, actor, draft_id)
     contact = await session.get(Contact, draft.contact_id)
     if contact is None:
@@ -149,7 +154,9 @@ async def send_draft(
     if lead is not None:
         stage = await session.get(PipelineStage, lead.stage_id)
         if stage is not None:
-            await touch_schedule.schedule_after_success(session, lead, stage, source="AI")
+            await touch_schedule.schedule_after_success(
+                session, lead, stage, source="AI", is_initial=draft.kind == "first_contact"
+            )
     draft.status = AutopilotDraftStatus.SENT
     draft.resolved_at = utcnow()
     draft.resolved_by_membership_id = actor.membership_id
@@ -172,6 +179,8 @@ async def reject_draft(
             state.touch_status = touch_schedule.PAUSED
             state.attention_required = True
             state.attention_reason = "Черновик AI отклонён менеджером"
-            touch_schedule.record_event(session, state, "draft_rejected", reason=state.attention_reason)
+            touch_schedule.record_event(
+                session, state, "draft_rejected", reason=state.attention_reason
+            )
     await session.commit()
     return draft

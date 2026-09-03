@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Panel } from "@/components/ui/panel";
 import { api, logout } from "@/lib/api";
+import type { FollowupDefaults } from "@/lib/contracts";
 
-type AutopilotSettings = {
+type AutopilotSettings = FollowupDefaults & {
   business_context: string;
   ai_enabled: boolean;
   active_hours: [number, number] | null;
@@ -47,7 +48,10 @@ function AutopilotPanel({
   initial: AutopilotSettings;
   canEdit: boolean;
 }) {
-  const [settings, setSettings] = useState(initial);
+  const [settings, setSettings] = useState<AutopilotSettings>(initial);
+  const [progressiveText, setProgressiveText] = useState(
+    (initial.progressive_intervals_days ?? [1, 3, 7, 15, 31, 63, 99]).join(", "),
+  );
   const [activeHoursEnabled, setActiveHoursEnabled] = useState(initial.active_hours !== null);
   const [from, setFrom] = useState(initial.active_hours?.[0] ?? 9);
   const [to, setTo] = useState(initial.active_hours?.[1] ?? 20);
@@ -57,12 +61,20 @@ function AutopilotPanel({
 
   async function save() {
     if (busy) return;
+    const parts = progressiveText.split(/[,;\s]+/).filter(Boolean);
+    const progressive = parts.map(Number);
+    if (!parts.length || parts.length > 20 || parts.some((part) => !/^\d+$/.test(part)) ||
+      progressive.some((day, index) => day < 1 || day > 99 || (index > 0 && day <= progressive[index - 1]))) {
+      setError("Прогрессивные интервалы: возрастающие целые дни от 1 до 99, через запятую.");
+      return;
+    }
     setBusy(true);
     setError("");
     setSaved(false);
     const payload: AutopilotSettings = {
       ...settings,
       active_hours: activeHoursEnabled ? [from, to] : null,
+      progressive_intervals_days: progressive,
     };
     try {
       const result = await api<AutopilotSettings>("/organizations/current/autopilot", {
@@ -88,6 +100,21 @@ function AutopilotPanel({
       </p>
 
       <div className="mt-4 space-y-4">
+        <section className="space-y-2 rounded-xl border border-line p-4">
+          <h3 className="text-[14px] font-bold text-heading">Касания и очередь</h3>
+          <p className="text-[12px] text-muted">
+            Новые лиды обрабатываются по очереди с приоритетом первого сообщения.
+            Часть очереди резервируется для повторных касаний, чтобы старые клиенты не терялись.
+            Если лимит очереди исчерпан, следующая попытка переносится на день.
+            Исходный срок и следующая попытка видны в карточке клиента.
+          </p>
+          <p className="text-[12px] text-muted">
+            Инициативные сообщения отправляются только в часы, указанные здесь.
+            Автоответчик работает 24/7: эти часы и паузы между отправками не ограничивают
+            ответы на входящие сообщения. Выключенный ИИ, отказ клиента и остановка
+            диалога по сценарию по-прежнему блокируют ответы.
+          </p>
+        </section>
         <div>
           <label className="text-[13px] font-semibold text-fg">Основной промпт</label>
           <p className="mt-1 text-[12px] text-muted">
@@ -191,6 +218,47 @@ function AutopilotPanel({
             минут
           </div>
         </div>
+
+        <section className="space-y-3 rounded-xl border border-line p-4">
+          <h3 className="text-[14px] font-bold text-heading">Действия ИИ после сценария</h3>
+          <p className="text-[12px] text-muted">
+            Общие значения для всех этапов вашей компании. Применяются при следующем
+            срабатывании сценария; уже начатая цепочка сохраняет свои сроки.
+          </p>
+          <label className="flex flex-wrap items-center gap-2 text-[13px]">
+            «Написать через X минут»: X =
+            <input type="number" min={1} max={10080} disabled={!canEdit}
+              value={settings.followup_delay_minutes}
+              onChange={(event) => setSettings((s) => ({ ...s, followup_delay_minutes: Number(event.target.value) }))}
+              className={numberInput} /> мин.
+          </label>
+          <p className="text-[12px] text-muted">Одно касание через X минут без ответа клиента. После него — интервалы и лимит этапа.</p>
+          <label className="block text-[13px] font-semibold">Прогрессивные интервалы, дни
+            <input value={progressiveText} disabled={!canEdit}
+              onChange={(event) => setProgressiveText(event.target.value)}
+              className="mt-2 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-[13px] font-normal" />
+          </label>
+          <p className="text-[12px] text-muted">
+            Каждый интервал отсчитывается от предыдущего успешно отправленного касания,
+            а не от создания лида. Ошибка отправки и черновик не продвигают цепочку.
+            Любой ответ клиента отменяет цепочку и запланированное удаление.
+          </p>
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" checked={settings.delete_after_progressive} disabled={!canEdit}
+              onChange={(event) => setSettings((s) => ({ ...s, delete_after_progressive: event.target.checked }))} />
+            Удалить лид после завершения прогрессивной цепочки, если он не ответил
+          </label>
+          {settings.delete_after_progressive && <div className="space-y-2 rounded-lg border border-warn-border bg-warn-soft p-3">
+            <label className="flex flex-wrap items-center gap-2 text-[13px]">
+              После последнего касания ждать ответ ещё
+              <input type="number" min={1} max={99} disabled={!canEdit}
+                value={settings.progressive_final_wait_days}
+                onChange={(event) => setSettings((s) => ({ ...s, progressive_final_wait_days: Number(event.target.value) }))}
+                className={numberInput} /> дней
+            </label>
+            <p className="text-[12px] text-warn">Удаление уберёт лид из клиентов. Контакт и запись в журнале останутся. Это правило применяется только к сценарию «Касаться прогрессивно»; отключение галочки запрещает также уже запланированные удаления.</p>
+          </div>}
+        </section>
 
         <label className="flex items-center gap-2 text-[13px] font-semibold text-fg">
           <input

@@ -130,12 +130,22 @@ export function PipelineSettings() {
     setBusy(true);
     setError("");
     try {
+      const intervalDays = Number(form.get("touch_interval_days") ?? 1);
+      if (!Number.isInteger(intervalDays) || intervalDays < 1 || intervalDays > 99) {
+        setError("Интервал касаний должен быть целым числом от 1 до 99 дней.");
+        return;
+      }
+      const currentAi = stage.settings?.ai as StageAgentConfig | undefined;
+      const ai = currentAi ?? vocabulary?.defaults;
       await api(`/pipelines/stages/${stage.id}`, {
         method: "PATCH",
         body: JSON.stringify({
           name: String(form.get("name") ?? "").trim(),
-          probability: Number(form.get("probability") ?? 0),
           type: String(form.get("type") ?? "OPEN"),
+          settings: ai ? {
+            ...stage.settings,
+            ai: { ...ai, touch: { ...ai.touch, delay_hours: intervalDays * 24, sequence_days: [] } },
+          } : stage.settings,
           reason: "Updated in funnel editor",
         }),
       });
@@ -188,8 +198,15 @@ export function PipelineSettings() {
 
   function stageAgentSummary(stage: Stage): string {
     const config = stage.settings?.ai as StageAgentConfig | undefined;
-    if (!config || !config.ai_enabled) return "ИИ выключен на этом этапе";
-    return config.goal ? `Цель: ${config.goal}` : "ИИ включён, цель не задана";
+    if (!config) return "ИИ выключен на этом этапе";
+    const enabled = [config.ai_enabled && "автоответы", config.touch.enabled && "плановые касания"].filter(Boolean);
+    if (!enabled.length) return "ИИ выключен на этом этапе";
+    return config.goal ? `${enabled.join(" + ")} · цель: ${config.goal}` : `${enabled.join(" + ")} · цель не задана`;
+  }
+
+  function touchIntervalDays(stage: Stage): number {
+    const config = stage.settings?.ai as StageAgentConfig | undefined;
+    return Math.min(99, Math.max(1, Math.round((config?.touch.delay_hours ?? 24) / 24)));
   }
 
   if (!loaded) {
@@ -221,13 +238,17 @@ export function PipelineSettings() {
       {pipeline && (
         <>
           <Panel className="p-5">
-            <h2 className="text-[15px] font-bold text-heading">Этапы и вероятность</h2>
+            <h2 className="text-[15px] font-bold text-heading">Этапы и касания</h2>
             <div className="mt-4 space-y-2">
               {stages.map((stage) => (
                 <div key={stage.id} className="space-y-2 rounded-xl border border-line p-3">
                   <form onSubmit={(event) => void saveStage(event, stage)} className="grid gap-2 sm:grid-cols-[1fr_100px_120px_auto_auto]">
                     <input name="name" defaultValue={stage.name} required className="rounded-lg border border-line bg-subtle px-2 py-1.5 text-sm" />
-                    <input name="probability" type="number" min="0" max="100" defaultValue={stage.probability} className="rounded-lg border border-line bg-subtle px-2 py-1.5 text-sm" />
+                    <label className="relative">
+                      <span className="sr-only">Интервал касаний, дни</span>
+                      <input name="touch_interval_days" type="number" min="1" max="99" defaultValue={touchIntervalDays(stage)} title="Интервал плановых касаний в днях" className="w-full rounded-lg border border-line bg-subtle px-2 py-1.5 pr-9 text-sm" />
+                      <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs text-muted">дн.</span>
+                    </label>
                     <select name="type" defaultValue={stage.type} className="rounded-lg border border-line bg-subtle px-2 py-1.5 text-sm"><option value="OPEN">В работе</option><option value="WON">Успех</option><option value="LOST">Потеря</option></select>
                     <button disabled={busy} aria-label={`Сохранить ${stage.name}`} className="rounded-lg border border-line p-2 hover:bg-hovered"><Save size={15} /></button>
                     <button type="button" disabled={busy || stages.length === 1} aria-label={`Удалить ${stage.name}`} onClick={() => void removeStage(stage)} className="rounded-lg border border-danger-border p-2 text-danger hover:bg-danger-soft"><Trash2 size={15} /></button>

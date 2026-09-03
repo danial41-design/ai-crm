@@ -67,13 +67,11 @@ def test_read_fails_closed_to_defaults_on_a_missing_key() -> None:
     assert read_autopilot_settings(None) == AutopilotOrgSettings()
 
 
-def test_read_fails_closed_to_defaults_on_a_corrupted_value() -> None:
-    """The same fail-closed rule a stage's own StageConfig follows: a malformed
-    blob must silence the guard rails' *restrictions* back to their safe
-    defaults, not crash every turn and every scan that reads it."""
-    assert read_autopilot_settings({"autopilot": {"ai_enabled": "not-a-bool"}}) == (
-        AutopilotOrgSettings()
-    )
+def test_read_fails_closed_on_a_corrupted_value() -> None:
+    """Corrupted settings must disable sends and destructive cleanup."""
+    result = read_autopilot_settings({"autopilot": {"ai_enabled": "not-a-bool"}})
+    assert result.ai_enabled is False
+    assert result.delete_after_progressive is False
 
 
 # --- write path (service) -------------------------------------------------------

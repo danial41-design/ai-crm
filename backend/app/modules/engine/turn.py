@@ -25,6 +25,7 @@ from app.modules.engine import activity, facts
 from app.modules.engine import schedule as touch_schedule
 from app.modules.engine.history import recent_history
 from app.modules.engine.llm import allowed_triggers, build_instructions, generate_turn
+from app.modules.engine.schemas import TurnResult
 from app.modules.engine.templates import render_template
 from app.modules.integrations.service import require_waha
 from app.modules.knowledge.retrieval import search as search_materials
@@ -93,9 +94,7 @@ async def _next_stage(
             (s for s in candidates if s.name.strip().casefold() == target_name.strip().casefold()),
             None,
         )
-    candidates = sorted(
-        (await session.execute(stmt)).scalars(), key=lambda stage: stage.position
-    )
+    candidates = sorted((await session.execute(stmt)).scalars(), key=lambda stage: stage.position)
     return next((s for s in candidates if s.position > current.position), None)
 
 
@@ -115,21 +114,21 @@ async def run_turn(
     incoming = await session.get(Message, source_message_id)
     if incoming is None or incoming.direction != DIRECTION_IN:
         return TurnOutcome("skipped", "source message is missing or not inbound")
-    if is_low_value_inbound(incoming.body):
-        stage = await session.get(PipelineStage, lead.stage_id)
-        if stage is not None:
-            await touch_schedule.schedule_after_inbound(
-                session, lead, stage, incoming.occurred_at or utcnow()
-            )
-            await session.commit()
-        return TurnOutcome("skipped", "low-value inbound message")
+    low_value = is_low_value_inbound(incoming.body)
 
     stage = await session.get(PipelineStage, lead.stage_id)
     if stage is None:
         return TurnOutcome("skipped", "stage not found")
     config = read_stage_config(stage.settings)
     if not config.ai_enabled:
-        return TurnOutcome("skipped", "stage autopilot is disabled")
+        # Reactive replies may be off while planned touches remain on. An inbound
+        # message must still cancel/restart the pending touch chain in that case.
+        if config.touch.enabled:
+            await touch_schedule.schedule_after_inbound(
+                session, lead, stage, incoming.occurred_at or utcnow()
+            )
+            await session.commit()
+        return TurnOutcome("skipped", "stage auto replies are disabled")
 
     organization = await session.get(Organization, organization_id)
     if organization is None:
@@ -157,7 +156,19 @@ async def run_turn(
     if contact is None:
         return TurnOutcome("skipped", "contact not found")
 
-    state = await _load_or_reset_state(session, organization_id, lead)
+    acknowledgement_rule = config.scenario_for("acknowledgement")
+    has_described_events = any(rule.event_description for rule in config.scenarios)
+    if low_value and acknowledgement_rule is None and not has_described_events:
+        await touch_schedule.schedule_after_inbound(
+            session, lead, stage, incoming.occurred_at or utcnow()
+        )
+        await session.commit()
+        return TurnOutcome("skipped", "low-value inbound message")
+
+    state = await touch_schedule.schedule_after_inbound(
+        session, lead, stage, incoming.occurred_at or utcnow()
+    )
+    await session.commit()
     known = await facts.load(session, organization_id, contact_id=lead.contact_id, lead_id=lead.id)
     history = await recent_history(session, organization_id, contact.id, exclude=source_message_id)
 
@@ -182,16 +193,27 @@ async def run_turn(
         None,
         material.title if material else None,
     )
-    llm_result = await generate_turn(
-        config=config,
-        known_facts=known,
-        history=history,
-        incoming_text=incoming.body,
-        contact_name=contact.first_name,
-        business_context=org_settings.business_context,
-        timezone_name=organization.timezone,
-        pending_question=None,
-        available_material=material.title if material else None,
+    skip_llm = (
+        low_value
+        and not has_described_events
+        and (
+            acknowledgement_rule is None or acknowledgement_rule.action.value in {"silent", "stop"}
+        )
+    )
+    llm_result = (
+        TurnResult(trigger="acknowledgement")
+        if skip_llm
+        else await generate_turn(
+            config=config,
+            known_facts=known,
+            history=history,
+            incoming_text=incoming.body,
+            contact_name=contact.first_name,
+            business_context=org_settings.business_context,
+            timezone_name=organization.timezone,
+            pending_question=None,
+            available_material=material.title if material else None,
+        )
     )
     if llm_result is None:
         await session.commit()  # persist the state reset/creation even without a reply
@@ -227,6 +249,8 @@ async def run_turn(
     )
 
     conditions = [f"Классификация входящего сообщения: «{trigger}»"]
+    if rule is not None and rule.event_description:
+        conditions.append(f"Событие клиента: {rule.event_description}")
     reply_text: str | None = None
     # Only set for the two branches where the model's own free text is what gets
     # sent -- a safety stop or a fixed template are not the model deciding to hand
@@ -275,15 +299,12 @@ async def run_turn(
         )
         reply_sent = True
 
-    # A client reply cancels the old queue position. A successful autonomous reply
-    # becomes the new delivery anchor; otherwise the stage interval starts from the
-    # inbound message without pretending a touch was sent.
+    state = await touch_schedule.schedule_after_inbound(
+        session, lead, stage, incoming.occurred_at or utcnow()
+    )
     if reply_sent:
-        await touch_schedule.schedule_after_success(session, lead, stage, source="AI")
-    else:
-        await touch_schedule.schedule_after_inbound(
-            session, lead, stage, incoming.occurred_at or utcnow()
-        )
+        state.first_touch_at = state.first_touch_at or utcnow()
+        state.last_touch_at = utcnow()
 
     if stop_conversation:
         # Refetch: send_message may have expired the session's view of the lead.
@@ -307,37 +328,51 @@ async def run_turn(
             await session.commit()
 
     stage_moved = False
-    # "manual" means a human decides; only "next" is the autopilot's own signal
-    # to advance the card on its own.
-    if not stop_conversation and config.transition.on_complete == "next":
-        # The new autopilot does not interrogate leads through required_fields.
-        # Only an explicit positive conversation signal may advance an AI-owned stage.
-        ready = trigger in {"high_interest", "trial_agreed"}
-        if ready:
-            target = await _next_stage(
-                session, organization_id, stage, config.transition.target_stage
-            )
-            if target is not None and target.id != stage.id:
-                try:
-                    await move_lead(
-                        session,
-                        actor,
-                        lead_id,
-                        LeadMove(
-                            target_pipeline_id=stage.pipeline_id,
-                            target_stage_id=target.id,
-                            reason="Autopilot: stage goal completed",
-                        ),
-                        source=SOURCE,
-                    )
-                    stage_moved = True
-                    conditions.append(
-                        f"Цель этапа достигнута — сделка переведена на этап «{target.name}»"
-                    )
-                except HTTPException:
-                    # The pipeline's FSM does not allow this move; stay put rather
-                    # than fail the whole turn over a configuration gap.
-                    pass
+    if stop_conversation and rule is not None and rule.action.value == "handoff":
+        state.attention_required = True
+        state.attention_reason = "Сценарий передал разговор менеджеру"
+    next_action = rule.next_action if rule else "stage_interval"
+    schedule_stage = stage
+    transition_error = None
+    if not stop_conversation and rule is not None and rule.target_stage:
+        target = await _next_stage(session, organization_id, stage, rule.target_stage)
+        if target is not None and target.id != stage.id:
+            try:
+                await move_lead(
+                    session,
+                    actor,
+                    lead_id,
+                    LeadMove(
+                        target_pipeline_id=stage.pipeline_id,
+                        target_stage_id=target.id,
+                        reason=f"Сценарий {trigger}: переход на {target.name}",
+                    ),
+                    source=SOURCE,
+                )
+                stage_moved = True
+                schedule_stage = target
+                conditions.append(f"Сценарий перевёл лида в «{target.name}»")
+            except HTTPException:
+                conditions.append("Переход отклонён правилами воронки; лид остался на этапе")
+                transition_error = "Переход отклонён; ожидание ответа и касания сохранены"
+        else:
+            conditions.append("Целевой этап не найден; переход не выполнен")
+            transition_error = "Целевой этап не найден; ожидание ответа и касания сохранены"
+    if not stop_conversation:
+        next_time = touch_schedule.validated_client_time(llm_result.followup_at)
+        state = await touch_schedule.apply_scenario_plan(
+            session,
+            lead,
+            schedule_stage,
+            org_settings,
+            next_action,
+            at=utcnow() if reply_sent else incoming.occurred_at or utcnow(),
+            client_time=next_time,
+            after_wait_action=rule.after_wait_action if rule else "stage_interval",
+        )
+        if transition_error:
+            state.followup_plan = {**(state.followup_plan or {}), "transition_error": transition_error}
+        conditions.append(f"Действие ИИ дальше: {next_action}")
 
     activity.record(
         session,
@@ -347,7 +382,7 @@ async def run_turn(
         phone=contact.phone,
         stage=stage.name,
         goal=config.goal,
-        strategy=list(config.strategy_steps),
+        strategy=[],
         conditions=conditions,
         instructions=instructions_text,
         reply=reply_text,
@@ -357,6 +392,4 @@ async def run_turn(
     state.last_incoming_at = incoming.occurred_at or utcnow()
     session.add(state)
     await session.commit()
-    return TurnOutcome(
-        "handled", trigger=trigger, reply_sent=reply_sent, stage_moved=stage_moved
-    )
+    return TurnOutcome("handled", trigger=trigger, reply_sent=reply_sent, stage_moved=stage_moved)
