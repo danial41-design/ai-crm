@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 from app.core.context import ActorContext
 from app.models import Deal, Lead, Pipeline, PipelineStage, PipelineTransition
 from app.modules.entities.service import serialize
+from app.modules.pipelines.defaults import default_stage_presets
 from app.modules.pipelines.schemas import PipelineCreate, StageCreate, TransitionCreate
 from app.modules.pipelines.stage_config import (
     SETTINGS_KEY,
@@ -33,7 +34,6 @@ def _check_stage_targets(settings: dict[str, object] | None, stage_names: set[st
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"Agent configuration routes to unknown stages: {', '.join(missing)}",
         )
-
 
 
 #: Stage types that never route forward: a won or lost card has nowhere further to go.
@@ -113,6 +113,26 @@ async def create_pipeline(
     session: AsyncSession, actor: ActorContext, data: PipelineCreate, source: str = "USER"
 ) -> Pipeline:
     actor.require("pipelines.create")
+    if data.use_default_stages:
+        if data.stages or data.entity_type != "lead":
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Default stages require a lead pipeline without explicit stages",
+            )
+        data = data.model_copy(
+            update={
+                "stages": [
+                    StageCreate(
+                        name=preset["name"],
+                        position=position,
+                        probability=preset["probability"],
+                        type=preset["type"],
+                        settings={SETTINGS_KEY: preset["ai"]},
+                    )
+                    for position, preset in enumerate(default_stage_presets())
+                ]
+            }
+        )
     if len({stage.position for stage in data.stages}) != len(data.stages):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Stage positions must be unique")
     stage_names = {stage.name for stage in data.stages}
@@ -141,12 +161,16 @@ async def create_pipeline(
         )
         for other in others:
             other.settings = {**(other.settings or {}), "is_default": False}
-    for stage in data.stages:
-        session.add(
-            PipelineStage(
-                organization_id=actor.organization_id, pipeline_id=pipeline.id, **stage.model_dump()
-            )
+    created_stages = [
+        PipelineStage(
+            organization_id=actor.organization_id, pipeline_id=pipeline.id, **stage.model_dump()
         )
+        for stage in data.stages
+    ]
+    session.add_all(created_stages)
+    if data.use_default_stages:
+        await session.flush()
+        session.add_all(default_fsm_transitions(actor, pipeline.id, created_stages))
     add_audit(
         session,
         actor,

@@ -21,6 +21,7 @@ from app.core.context import ActorContext, RecordScope
 from app.core.permissions import WILDCARD_PERMISSION
 from app.models import (
     Base,
+    Contact,
     Integration,
     Message,
     Organization,
@@ -272,6 +273,16 @@ class Fixture:
             },
         )
         self.session.add(integration)
+        # Inbound webhooks are deliberately accepted only for contacts that this
+        # workspace already owns. The media tests exercise that allowed path.
+        self.session.add(
+            Contact(
+                organization_id=organization.id,
+                phone="77010000001",
+                whatsapp="77010000001",
+                first_name="Айгуль",
+            )
+        )
         await self.session.commit()
         self.organization = organization
         self.integration = integration

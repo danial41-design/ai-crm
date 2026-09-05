@@ -49,7 +49,7 @@ def test_no_pending_question_omits_the_weaving_instruction() -> None:
     assert "address what the client" not in instructions.casefold()
 
 
-def test_first_contact_prompt_forbids_placeholders_and_self_introduction() -> None:
+def test_first_contact_prompt_requires_an_honest_cold_opening() -> None:
     instructions = touch_module._instructions(
         STAGE,
         0,
@@ -58,7 +58,8 @@ def test_first_contact_prompt_forbids_placeholders_and_self_introduction() -> No
         business_context="Стоматология: имплантация и лечение",
     )
     assert "[Ваше Имя]" in instructions or "placeholder" in instructions.casefold()
-    assert "name the business" in instructions.casefold()
+    assert "first outreach" in instructions.casefold()
+    assert "no prior request" in instructions.casefold()
     assert "Стоматология: имплантация и лечение" in instructions
 
 

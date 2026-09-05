@@ -10,6 +10,7 @@ safe because every step here is itself idempotent or checked before it acts.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -23,11 +24,13 @@ from app.modules.ai_agent.message_gate import is_low_value_inbound
 from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
 from app.modules.engine import activity, facts
 from app.modules.engine import schedule as touch_schedule
+from app.modules.engine.guardrails import preferred_addressee
 from app.modules.engine.history import recent_history
 from app.modules.engine.llm import allowed_triggers, build_instructions, generate_turn
 from app.modules.engine.schemas import TurnResult
 from app.modules.engine.templates import render_template
 from app.modules.integrations.service import require_waha
+from app.modules.knowledge.retrieval import MAX_FRAGMENT_CHARS, MAX_FRAGMENTS
 from app.modules.knowledge.retrieval import search as search_materials
 from app.modules.leads.schemas import LeadMove
 from app.modules.leads.service import move_lead
@@ -181,7 +184,14 @@ async def run_turn(
     # model has no way to know and can promise a video "again" that never attaches,
     # since nothing here ever acted on the mere trigger classification.
     material_matches = await search_materials(
-        session, organization_id, incoming.body, contact_id=contact.id, limit=1
+        session, organization_id, incoming.body, contact_id=contact.id, limit=MAX_FRAGMENTS
+    )
+    knowledge_context = json.dumps(
+        [
+            {"title": item.title, "content": item.content[:MAX_FRAGMENT_CHARS]}
+            for item in material_matches[:MAX_FRAGMENTS]
+        ],
+        ensure_ascii=False,
     )
     material = next(
         (item for item in material_matches if item.sendable and not item.already_sent), None
@@ -192,6 +202,7 @@ async def run_turn(
         org_settings.business_context,
         None,
         material.title if material else None,
+        knowledge_context,
     )
     skip_llm = (
         low_value
@@ -208,14 +219,16 @@ async def run_turn(
             known_facts=known,
             history=history,
             incoming_text=incoming.body,
-            contact_name=contact.first_name,
+            contact_name=preferred_addressee(contact),
             business_context=org_settings.business_context,
             timezone_name=organization.timezone,
             pending_question=None,
             available_material=material.title if material else None,
+            knowledge_context=knowledge_context,
         )
     )
     if llm_result is None:
+        state.last_touch_error = "Не удалось получить ответ ИИ; проверьте подключение модели"
         await session.commit()  # persist the state reset/creation even without a reply
         return TurnOutcome("skipped", "no AI provider configured")
 
@@ -371,7 +384,10 @@ async def run_turn(
             after_wait_action=rule.after_wait_action if rule else "stage_interval",
         )
         if transition_error:
-            state.followup_plan = {**(state.followup_plan or {}), "transition_error": transition_error}
+            state.followup_plan = {
+                **(state.followup_plan or {}),
+                "transition_error": transition_error,
+            }
         conditions.append(f"Действие ИИ дальше: {next_action}")
 
     activity.record(

@@ -34,6 +34,11 @@ from app.modules.automations.principal import PrincipalUnavailable, resolve_prin
 from app.modules.engine import activity, facts
 from app.modules.engine import schedule as touch_schedule
 from app.modules.engine.drafts import create_draft
+from app.modules.engine.guardrails import (
+    is_safe_first_outreach,
+    preferred_addressee,
+    sanitize_ai_reply,
+)
 from app.modules.engine.history import current_time_line, format_message_line, recent_history
 from app.modules.integrations.service import require_waha
 from app.modules.integrations.waha import (
@@ -119,8 +124,11 @@ def _instructions(
             "You are a sales conversation assistant writing the very FIRST message "
             "to a brand-new lead. Nobody has contacted this person yet and they have "
             "not contacted the business either -- this is cold outreach, not a "
-            "follow-up, so do not reference any prior conversation or imply one "
-            "happened."
+            "follow-up. Be transparent that this is the first outreach and give one "
+            "accurate reason from the business context why the offer could be useful. "
+            "Never write as if the client initiated a conversation or as if you had "
+            "already spoken. There was no prior request, promise, price discussion, "
+            "discount, prepared offer, reminder, or agreement."
         )
     else:
         opening = (
@@ -138,11 +146,11 @@ def _instructions(
     )
     return (
         f"{opening}{context_block}\n\n"
-        "You have no personal sender name and represent no named company in the "
-        "message itself -- never write a placeholder like '[Ваше Имя]' or "
-        "'[Your Name]' and never invent one, and never introduce yourself or name "
-        "the business, even if a name appears in the context above. Write like a "
-        "person continuing a natural conversation, not a company announcement.\n\n"
+        "You have no personal sender name. Never write a placeholder like "
+        "'[Ваше Имя]' or '[Your Name]' and never invent a person, company, fact, "
+        "price, discount, or promise. Use a company or service name only when it is "
+        "explicitly present in the business context. Write naturally and directly, "
+        "but never as if you are continuing an existing conversation.\n\n"
         f"Stage goal: {config.goal}\n"
         "Write the way a real person types a WhatsApp message, not the way a company "
         "writes an ad. Concretely: 1-3 short sentences, one idea each; no bullet "
@@ -153,8 +161,9 @@ def _instructions(
         "question, not a call-to-action line. If it reads like something you'd "
         "post as a flyer rather than type to one person, rewrite it shorter. Do "
         "not invent facts, prices or promises the conversation has not established. "
-        "Never use the word 'привет' or 'hi' anywhere in the message, opening or "
-        "not -- use the client's name, or a more neutral opener, instead."
+        "The word 'привет' (and any form of it) and 'hi' are forbidden anywhere in "
+        "the message. If addressing the client, use only the exact preferred form of "
+        "address from the input; never a surname alone or a full three-part FIO."
     )
 
 
@@ -167,7 +176,7 @@ def _user_input(
 ) -> str:
     lines = [
         current_time_line(timezone_name),
-        f"Client name on file: {contact_name}",
+        f"Client preferred form of address (use it exactly, or do not use a name): {contact_name or '(none)'}",
         "Known facts:",
     ]
     if known_facts:
@@ -198,30 +207,43 @@ async def _draft(
     business_context: str,
     timezone_name: str,
 ) -> str | None:
+    instructions = _instructions(
+        config,
+        touch_number,
+        max_touches,
+        is_first_contact=is_first_contact,
+        business_context=business_context,
+    )
+    user_input = _user_input(
+        known_facts=known_facts,
+        history=history,
+        contact_name=contact_name,
+        timezone_name=timezone_name,
+    )
     try:
-        raw = await structured_response(
-            instructions=_instructions(
-                config,
-                touch_number,
-                max_touches,
-                is_first_contact=is_first_contact,
-                business_context=business_context,
-            ),
-            user_input=_user_input(
-                known_facts=known_facts,
-                history=history,
-                contact_name=contact_name,
-                timezone_name=timezone_name,
-            ),
-            name="autopilot_touch",
-            schema=TouchDraft.model_json_schema(),
-        )
+        for attempt in range(2):
+            retry_note = (
+                "\n\nThe previous candidate was rejected because it falsely implied "
+                "a previous conversation. Rewrite it as an honest first outreach. "
+                "Do not mention a price list, discounts, preparation, a past request, "
+                "a promise, or prior contact."
+                if attempt and is_first_contact
+                else ""
+            )
+            raw = await structured_response(
+                instructions=instructions + retry_note,
+                user_input=user_input,
+                name="autopilot_touch",
+                schema=TouchDraft.model_json_schema(),
+            )
+            reply = sanitize_ai_reply(TouchDraft.model_validate(raw).reply)
+            if reply and (not is_first_contact or is_safe_first_outreach(reply)):
+                return reply
     except AIProviderUnavailable:
         return None
-    try:
-        return TouchDraft.model_validate(raw).reply.strip() or None
     except ValidationError:
         return None
+    return None
 
 
 def in_quiet_hours(quiet_hours: tuple[int, int] | None, timezone_name: str) -> bool:
@@ -293,10 +315,14 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
     org_settings = read_autopilot_settings(organization.settings)
     if not org_settings.ai_enabled:
         return TouchOutcome("skipped", "autopilot disabled for organization")
+    state = await touch_schedule.ensure_state(session, lead, stage)
     if not in_active_hours(org_settings.active_hours, organization.timezone):
+        if state.touch_status in {touch_schedule.PLANNED, touch_schedule.RETRY}:
+            state.next_attempt_at = max(utcnow(), as_utc(state.next_attempt_at or utcnow()))
+            await touch_schedule.apply_working_hours(session, state)
+            await session.commit()
         return TouchOutcome("skipped", "outside organization active hours")
 
-    state = await touch_schedule.ensure_state(session, lead, stage)
     if state.touch_status in {touch_schedule.DELETE_PENDING, touch_schedule.ARCHIVE_PENDING}:
         outcome = await touch_schedule.finalize_exhausted_lead(session, organization_id, lead_id)
         return TouchOutcome(outcome or "skipped", "progressive chain exhausted")
@@ -420,7 +446,7 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
             config=config,
             known_facts=known,
             history=history,
-            contact_name=contact.first_name,
+            contact_name=preferred_addressee(contact),
             touch_number=touch_number,
             max_touches=config.touch.max_touches,
             is_first_contact=is_first_contact,
@@ -563,22 +589,40 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
                     or_(
                         LeadAutopilotState.id.is_(None),
                         (
-                            LeadAutopilotState.touch_status.in_([touch_schedule.PLANNED, touch_schedule.RETRY])
-                            & or_(LeadAutopilotState.scheduled_for.is_(None), LeadAutopilotState.next_attempt_at.is_(None))
+                            LeadAutopilotState.touch_status.in_(
+                                [
+                                    touch_schedule.PLANNED,
+                                    touch_schedule.RETRY,
+                                    touch_schedule.ARCHIVE_PENDING,
+                                    touch_schedule.DELETE_PENDING,
+                                ]
+                            )
+                            & or_(
+                                LeadAutopilotState.scheduled_for.is_(None),
+                                LeadAutopilotState.next_attempt_at.is_(None),
+                            )
                         ),
                         (
                             (LeadAutopilotState.touch_status == touch_schedule.PAUSED)
-                            & (LeadAutopilotState.followup_plan["pause_scope"].as_string() == "stage")
+                            & (
+                                LeadAutopilotState.followup_plan["pause_scope"].as_string()
+                                == "stage"
+                            )
                         ),
                     ),
                 )
-                .order_by(LeadAutopilotState.id.is_not(None), LeadAutopilotState.updated_at, Lead.created_at)
+                .order_by(
+                    LeadAutopilotState.id.is_not(None),
+                    LeadAutopilotState.updated_at,
+                    Lead.created_at,
+                )
                 .limit(limit * 2)
             )
         ).all()
     )
     for lead, stage in unplanned:
-        await touch_schedule.ensure_state(session, lead, stage)
+        state = await touch_schedule.ensure_state(session, lead, stage)
+        state.updated_at = utcnow()
     if unplanned:
         await session.commit()
 
@@ -636,8 +680,13 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
             outcome = await run_touch(session, organization_id, lead_id)
         except Exception as exc:  # noqa: BLE001 - one bad lead must not stop the batch
             await session.rollback()
-            state = await session.scalar(select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead_id))
-            if state is not None and state.touch_status in {touch_schedule.PLANNED, touch_schedule.RETRY}:
+            state = await session.scalar(
+                select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead_id)
+            )
+            if state is not None and state.touch_status in {
+                touch_schedule.PLANNED,
+                touch_schedule.RETRY,
+            }:
                 await touch_schedule.record_failure(session, state, str(exc))
                 await session.commit()
             failed += 1

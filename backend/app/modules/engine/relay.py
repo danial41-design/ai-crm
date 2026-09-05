@@ -17,8 +17,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import OutboxEvent
+from app.models import Message, Organization, OutboxEvent
 from app.modules.engine.turn import run_turn
+from app.modules.organizations.schemas import read_autopilot_settings
 from app.shared import idempotency
 from app.shared.time import utcnow
 
@@ -54,6 +55,46 @@ async def relay_batch(session: AsyncSession, limit: int = 100) -> dict[str, int]
             # tenant, so the message never became a lead the autopilot could act on.
             skipped += 1
             continue
+        organization = await session.get(Organization, event.organization_id)
+        if organization is None:
+            skipped += 1
+            continue
+        delay_seconds = read_autopilot_settings(
+            organization.settings
+        ).reply_after_inbound_seconds
+        if event.created_at + timedelta(seconds=delay_seconds) > utcnow():
+            # Do not claim it yet. A following client bubble restarts this quiet
+            # interval, and the most recent event will answer the assembled thought.
+            continue
+        contact_id = event.payload.get("contact_id")
+        if contact_id:
+            try:
+                contact_uuid = UUID(str(contact_id))
+            except ValueError:
+                skipped += 1
+                continue
+            latest_message_id = await session.scalar(
+                select(Message.id)
+                .where(
+                    Message.organization_id == event.organization_id,
+                    Message.contact_id == contact_uuid,
+                    Message.direction == "IN",
+                )
+                .order_by(Message.occurred_at.desc(), Message.id.desc())
+                .limit(1)
+            )
+            if latest_message_id is not None and latest_message_id != event.aggregate_id:
+                # This bubble has been superseded. Claim it as skipped; otherwise
+                # it would remain visible to every poll for the full recent window.
+                claim = await idempotency.claim(
+                    session, event.organization_id, f"autopilot:{event.id}", JOB_NAME
+                )
+                if claim.acquired and claim.entry is not None:
+                    await idempotency.succeed(
+                        session, claim.entry, {"status": "superseded_by_newer_inbound"}
+                    )
+                skipped += 1
+                continue
         claim = await idempotency.claim(
             session, event.organization_id, f"autopilot:{event.id}", JOB_NAME
         )

@@ -1,9 +1,8 @@
-"""Contracts for the AI-assisted CSV import: request, AI-authored plan, preview output.
+"""Contracts for deterministic CSV/XLSX client import.
 
-``ImportPlan`` is the one thing an AI provider (or the deterministic fallback) must
-produce. It is intentionally built from pieces the rest of the codebase already
+``ImportPlan`` is intentionally built from pieces the rest of the codebase already
 validates: stage settings are a real :class:`StageConfig`, and custom fields are the
-same :class:`BlueprintField` the AI onboarding blueprint uses -- one column-mapping
+same :class:`BlueprintField` used by onboarding -- one column-mapping
 mistake cannot smuggle in a stage or field shape nothing else in the CRM understands.
 """
 
@@ -22,10 +21,26 @@ from app.modules.pipelines.stage_config import StageConfig
 MAPS_TO_PATTERN = (
     r"^(contact\.(first_name|last_name|phone|email|whatsapp|telegram|instagram)"
     r"|lead\.(title|notes|source|estimated_value|currency)"
-    r"|company\.name"
+    r"|company\.(name|okved|founded_at|legal_address)"
     r"|custom:[a-z][a-z0-9_]{1,62}"
     r"|skip)$"
 )
+
+
+class InitialTouchPlan(BaseModel):
+    """Owner-selected outbound window and cadence for one spreadsheet import."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_hour: int = Field(default=9, ge=0, le=23)
+    end_hour: int = Field(default=20, ge=1, le=23)
+    interval_minutes: int = Field(default=10, ge=8, le=13)
+
+    @model_validator(mode="after")
+    def _valid_daytime_window(self) -> "InitialTouchPlan":
+        if self.start_hour >= self.end_hour:
+            raise ValueError("end_hour must be after start_hour")
+        return self
 
 
 class ImportPreviewRequest(BaseModel):
@@ -38,13 +53,16 @@ class ImportPreviewRequest(BaseModel):
     csv_base64: str = Field(min_length=1, max_length=14_000_000)
     filename: str = Field(default="import.csv", max_length=255)
 
-    #: Import into this pipeline's real stages. Omit to let the AI decide whether an
-    #: existing pipeline fits or a new one should be proposed.
+    #: Import into this pipeline's real stages. When omitted, the first existing
+    #: lead pipeline is used; only a new workspace receives the standard funnel.
     pipeline_id: UUID | None = None
 
-    #: The business owner's own words: what the business does, how they want new
-    #: clients routed, anything the column headers alone would not convey.
+    #: Kept for API compatibility. Spreadsheet import does not send this value to AI.
     business_context: str = Field(default="", max_length=4000)
+
+    #: Chosen after the operator attaches a spreadsheet. Stored with the preview
+    #: and applied atomically with the imported leads.
+    initial_touch_plan: InitialTouchPlan | None = None
 
 
 class ColumnMap(BaseModel):
@@ -69,9 +87,7 @@ class StageMapping(BaseModel):
     """One ``column value -> stage name`` routing pair.
 
     A list of pairs rather than a ``dict``: a mapping keyed by arbitrary CSV values
-    compiles to an open object, which OpenAI's structured-output json_schema format
-    cannot express -- the call 400s and the planner silently degrades to its
-    deterministic fallback.
+    keeps the stored import plan deterministic and easy to validate.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -81,13 +97,12 @@ class StageMapping(BaseModel):
 
 
 class StageRule(BaseModel):
-    """How imported leads are routed to a stage, without a per-row AI call.
+    """How imported leads are routed to a stage.
 
     ``column`` names a CSV header whose raw value selects a stage via ``value_map``
     (matched case-insensitively); anything unmatched, and every row when ``column``
     is empty, lands on ``default_stage_name``. This is deterministic on purpose: the
-    AI proposes the rule once, from a sample, and it then applies to every row the
-    same way a human-written rule would.
+    The fixed rule applies to every row the same way.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -98,7 +113,7 @@ class StageRule(BaseModel):
 
 
 class ImportPlan(BaseModel):
-    """What the AI (or the deterministic fallback) proposes for one CSV file."""
+    """A deterministic rule set used to import one CSV/XLSX file."""
 
     model_config = ConfigDict(extra="forbid")
 

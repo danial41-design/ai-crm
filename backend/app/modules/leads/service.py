@@ -32,7 +32,7 @@ from app.modules.leads.schemas import (
 )
 from app.modules.outbox.service import emit
 from app.shared.audit import add_audit
-from app.shared.time import utcnow
+from app.shared.time import as_utc, utcnow
 
 
 def lead_event_payload(lead: Lead) -> dict[str, object]:
@@ -112,14 +112,26 @@ async def list_leads(
             )
         )
     capped = max(1, min(int(limit), MAX_LEADS_PER_QUERY))
-    leads = list((await session.execute(stmt.order_by(Lead.created_at.desc()).limit(capped))).scalars())
+    leads = list(
+        (await session.execute(stmt.order_by(Lead.created_at.desc()).limit(capped))).scalars()
+    )
     if not leads:
         return []
     states = {
         state.lead_id: state
         for state in (
             await session.execute(
-                select(LeadAutopilotState).where(LeadAutopilotState.lead_id.in_([lead.id for lead in leads]))
+                select(LeadAutopilotState).where(
+                    LeadAutopilotState.lead_id.in_([lead.id for lead in leads])
+                )
+            )
+        ).scalars()
+    }
+    stages = {
+        stage.id: stage
+        for stage in (
+            await session.execute(
+                select(PipelineStage).where(PipelineStage.id.in_([lead.stage_id for lead in leads]))
             )
         ).scalars()
     }
@@ -130,6 +142,11 @@ async def list_leads(
         lead.next_touch_at = state.next_attempt_at if state else None  # type: ignore[attr-defined]
         lead.first_touch_pending = bool(state and state.first_touch_at is None)  # type: ignore[attr-defined]
         lead.touch_status = state.touch_status if state else None  # type: ignore[attr-defined]
+        lead.touch_reason = (
+            touch_schedule.describe_state(state, lead, stages[lead.stage_id])["schedule_reason"]
+            if state and lead.stage_id in stages
+            else None
+        )  # type: ignore[attr-defined]
     return leads
 
 
@@ -310,7 +327,9 @@ async def _touch_projection(session: AsyncSession, lead: Lead) -> dict[str, obje
         return {"touch_status": "UNAVAILABLE"}
     state = await touch_schedule.ensure_state(session, lead, stage)
     now = utcnow()
-    overdue = max(0, (now - state.scheduled_for).days) if state.scheduled_for else 0
+    overdue = (
+        max(0, (as_utc(now) - as_utc(state.next_attempt_at)).days) if state.next_attempt_at else 0
+    )
     return {
         "first_touch_pending": state.first_touch_at is None,
         "first_touch_at": state.first_touch_at,
@@ -326,6 +345,7 @@ async def _touch_projection(session: AsyncSession, lead: Lead) -> dict[str, obje
         "attention_required": state.attention_required,
         "attention_reason": state.attention_reason,
         "overdue_days": overdue,
+        **touch_schedule.describe_state(state, lead, stage),
     }
 
 

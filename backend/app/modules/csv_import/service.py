@@ -1,10 +1,9 @@
-"""AI-assisted CSV import: file -> plan -> preview -> confirm -> apply.
+"""Deterministic CSV/XLSX import: file -> plan -> preview -> apply.
 
-Mirrors the AI onboarding module's shape deliberately: a read-only preview builds a
-plan and stores it whole on a :class:`PendingAction`; apply replays exactly that
+The read-only preview builds a plan and stores it whole on a :class:`PendingAction`;
+apply replays exactly that
 plan inside one transaction bound to the previewed payload, so a cancelled, expired
-or failed import leaves zero CRM objects behind. The AI never inserts a row itself
--- it only proposes the plan a human then confirms through HITL.
+or failed import leaves zero CRM objects behind.
 """
 
 from __future__ import annotations
@@ -30,6 +29,8 @@ from app.models import (
     Company,
     Contact,
     CustomField,
+    Lead,
+    Organization,
     Pipeline,
     PipelineStage,
     RiskLevel,
@@ -37,6 +38,7 @@ from app.models import (
 from app.modules.csv_import.parsing import ParsedCSV, parse_upload
 from app.modules.csv_import.planner import build_import_plan
 from app.modules.csv_import.schemas import ImportPlan, ImportPreviewRequest
+from app.modules.engine import schedule as touch_schedule
 from app.modules.entities.service import serialize
 from app.modules.hitl.preview import PreviewPlan
 from app.modules.hitl.service import (
@@ -50,6 +52,7 @@ from app.modules.leads.schemas import ClientContactCreate, LeadCreate
 from app.modules.leads.service import create_lead_in_transaction
 from app.modules.onboarding.schemas import BlueprintField
 from app.modules.outbox.service import emit
+from app.modules.organizations.schemas import read_autopilot_settings
 from app.modules.pipelines.service import default_fsm_transitions
 from app.modules.pipelines.stage_config import SETTINGS_KEY
 from app.shared.audit import add_audit
@@ -68,6 +71,7 @@ class NormalizedRow:
     lead_currency: str | None
     custom_data: dict[str, Any]
     company_name: str | None
+    company_data: dict[str, Any]
     stage_name: str
     identity: tuple[str, str, str]  # (phone, email, whatsapp), each "" when absent
 
@@ -183,6 +187,7 @@ def _normalize(parsed: ParsedCSV, plan: ImportPlan) -> NormalizationResult:
         lead_notes = lead_source = lead_estimated_value = lead_currency = None
         custom_data: dict[str, Any] = {}
         company_name: str | None = None
+        company_data: dict[str, Any] = {}
 
         for header, target in header_targets.items():
             raw = _clean(row.get(header, ""))
@@ -203,6 +208,8 @@ def _normalize(parsed: ParsedCSV, plan: ImportPlan) -> NormalizationResult:
                 lead_currency = candidate if len(candidate) == 3 else None
             elif target == "company.name":
                 company_name = raw
+            elif target.startswith("company."):
+                company_data[target.removeprefix("company.")] = raw
             elif target.startswith("custom:"):
                 key = target.removeprefix("custom:")
                 custom_field = custom_fields_by_key.get(key)
@@ -232,6 +239,19 @@ def _normalize(parsed: ParsedCSV, plan: ImportPlan) -> NormalizationResult:
             # one thing that identifies the client, and the contact's own name is
             # already shown beside it.
             lead_title = company_name or contact.get("first_name") or ""
+
+        profile_labels = {
+            "okved": "Основной ОКЭД",
+            "founded_at": "Дата основания",
+            "legal_address": "Юридический адрес",
+        }
+        profile_notes = [
+            f"{profile_labels[key]}: {value}"
+            for key, value in company_data.items()
+            if key in profile_labels and value
+        ]
+        if profile_notes:
+            lead_notes = "\n".join(part for part in [lead_notes, *profile_notes] if part)
 
         # A column mapping is a plan, not a promise about cell length: one oversized
         # cell must not fail an otherwise-good row's insert at apply time.
@@ -279,6 +299,7 @@ def _normalize(parsed: ParsedCSV, plan: ImportPlan) -> NormalizationResult:
                 lead_currency=lead_currency,
                 custom_data=custom_data,
                 company_name=company_name,
+                company_data=company_data,
                 stage_name=_resolve_stage_name(rule, row),
                 identity=identity,
             )
@@ -333,6 +354,21 @@ async def _load_pipeline_with_stages(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+async def _load_default_import_pipeline(
+    session: AsyncSession, actor: ActorContext
+) -> Pipeline | None:
+    """Use the workspace's existing funnel instead of creating one per upload."""
+    stmt = (
+        select(Pipeline)
+        .where(Pipeline.organization_id == actor.organization_id, Pipeline.entity_type == "lead")
+        .options(selectinload(Pipeline.stages))
+        .order_by(Pipeline.created_at, Pipeline.id)
+        .limit(1)
+    )
+    pipeline = (await session.execute(stmt)).scalar_one_or_none()
+    return pipeline if pipeline is not None and pipeline.stages else None
+
+
 def _decode_upload(data: ImportPreviewRequest) -> bytes:
     try:
         return base64.b64decode(data.csv_base64, validate=True)
@@ -360,11 +396,14 @@ async def create_preview(
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, "The target pipeline has no stages"
             )
+    else:
+        existing_pipeline = await _load_default_import_pipeline(session, actor)
+    target_pipeline_id = data.pipeline_id or (existing_pipeline.id if existing_pipeline else None)
 
     plan, provider, warning = await build_import_plan(
         headers=parsed.headers,
         rows=parsed.rows,
-        pipeline_id=data.pipeline_id,
+        pipeline_id=target_pipeline_id,
         existing_pipeline=(
             {
                 **serialize(existing_pipeline),
@@ -420,7 +459,7 @@ async def create_preview(
         warnings.append("Nothing new to import: every row was invalid or already a contact")
 
     arguments = {
-        "pipeline_id": str(data.pipeline_id) if data.pipeline_id else None,
+        "pipeline_id": str(target_pipeline_id) if target_pipeline_id else None,
         "plan": plan.model_dump(mode="json"),
         "rows": [
             {
@@ -433,6 +472,7 @@ async def create_preview(
                 "lead_currency": row.lead_currency,
                 "custom_data": row.custom_data,
                 "company_name": row.company_name,
+                "company_data": row.company_data,
                 "stage_name": row.stage_name,
             }
             for row in fresh_rows
@@ -451,7 +491,7 @@ async def create_preview(
         "provider": provider,
         "counts": counts,
         "pipeline": (
-            {"mode": "existing", "id": str(data.pipeline_id), "name": existing_pipeline.name}
+            {"mode": "existing", "id": str(target_pipeline_id), "name": existing_pipeline.name}
             if existing_pipeline
             else {"mode": "new", "name": plan.pipeline_name}
         ),
@@ -534,11 +574,12 @@ async def _resolve_or_create_pipeline(
 
 
 async def _resolve_companies(
-    session: AsyncSession, actor: ActorContext, names: set[str]
+    session: AsyncSession, actor: ActorContext, profiles: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, Company], int]:
     """Find-or-create by exact (casefolded) name. Returns the map and how many were new."""
-    if not names:
+    if not profiles:
         return {}, 0
+    names = set(profiles)
     existing = list(
         (
             await session.execute(
@@ -552,10 +593,17 @@ async def _resolve_companies(
     created = 0
     for name in names:
         if name.casefold() not in by_name:
-            company = Company(organization_id=actor.organization_id, name=name, custom_data={})
+            company = Company(
+                organization_id=actor.organization_id,
+                name=name,
+                custom_data=profiles.get(name, {}),
+            )
             session.add(company)
             by_name[name.casefold()] = company
             created += 1
+        else:
+            company = by_name[name.casefold()]
+            company.custom_data = {**(company.custom_data or {}), **profiles.get(name, {})}
     await session.flush()
     return by_name, created
 
@@ -612,12 +660,16 @@ async def _apply_rows(
     if plan.custom_fields:
         await session.flush()
 
-    companies_by_name, created_companies = await _resolve_companies(
-        session, actor, {row["company_name"] for row in rows if row.get("company_name")}
-    )
+    company_profiles: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        name = str(row.get("company_name") or "").strip()
+        if name:
+            company_profiles[name] = {**company_profiles.get(name, {}), **(row.get("company_data") or {})}
+    companies_by_name, created_companies = await _resolve_companies(session, actor, company_profiles)
 
     created_leads = 0
     created_contacts = 0
+    imported_entries: list[tuple[Lead, PipelineStage]] = []
     for row in rows:
         stage = stages_by_name.get(row["stage_name"], default_stage)
         company = companies_by_name.get((row.get("company_name") or "").casefold())
@@ -652,7 +704,7 @@ async def _apply_rows(
             old_values=None,
             new_values=contact_payload.model_dump(mode="json"),
             reason="Created by CSV import",
-            source="AI",
+            source="USER",
         )
         emit(
             session,
@@ -667,7 +719,7 @@ async def _apply_rows(
                 "phone": contact.phone,
                 "email": contact.email,
             },
-            source="AI",
+            source="USER",
         )
 
         estimated_value = (
@@ -685,8 +737,18 @@ async def _apply_rows(
             notes=row.get("lead_notes"),
             custom_data=row.get("custom_data") or {},
         )
-        await create_lead_in_transaction(session, actor, lead_data, "AI")
+        lead = await create_lead_in_transaction(session, actor, lead_data, "USER")
+        imported_entries.append((lead, stage))
         created_leads += 1
+
+    organization = await session.get(Organization, actor.organization_id)
+    if organization is not None and imported_entries:
+        await touch_schedule.schedule_import_queue(
+            session,
+            imported_entries,
+            settings=read_autopilot_settings(organization.settings),
+            timezone_name=organization.timezone,
+        )
 
     counts = {
         "pipelines_created": 0 if pipeline_id else 1,
@@ -700,13 +762,13 @@ async def _apply_rows(
         AuditLog(
             organization_id=actor.organization_id,
             user_id=actor.user_id,
-            source="AI",
+            source="USER",
             action="csv_import.apply",
             entity_type="pipeline",
             entity_id=pipeline.id,
             old_values=None,
             new_values={"counts": counts},
-            reason="Confirmed AI CSV import",
+            reason="Confirmed spreadsheet import",
         )
     )
     await session.flush()

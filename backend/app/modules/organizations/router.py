@@ -5,8 +5,12 @@ from sqlalchemy import select
 
 from app.api.deps import ActorDep, SessionDep
 from app.models import Organization
-from app.modules.organizations.schemas import AutopilotOrgSettings
-from app.modules.organizations.service import serialize_current, update_autopilot_settings
+from app.modules.organizations.schemas import AutopilotOrgSettings, OrganizationUpdate
+from app.modules.organizations.service import (
+    serialize_current,
+    update_autopilot_settings,
+    update_current,
+)
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
 
@@ -26,3 +30,10 @@ async def update_autopilot_settings_route(
 ) -> AutopilotOrgSettings:
     """The organization-wide ceiling every stage's own AI configuration sits under."""
     return await update_autopilot_settings(session, actor, data)
+
+
+@router.put("/current")
+async def update_current_organization(
+    data: OrganizationUpdate, actor: ActorDep, session: SessionDep
+) -> dict[str, Any]:
+    return await update_current(session, actor, data)

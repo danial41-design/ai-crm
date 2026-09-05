@@ -8,7 +8,7 @@ from app.modules.automations.principal import PrincipalUnavailable, resolve_prin
 from app.modules.integrations.service import authenticate_webhook
 from app.modules.integrations.waha import extract_media
 from app.modules.messages.schemas import DIRECTION_IN, DIRECTION_OUT, MessageSend, WahaWebhookEvent
-from app.modules.messages.service import list_thread, list_threads, record_inbound, send_message
+from app.modules.messages.service import delete_thread, list_thread, list_threads, record_inbound, send_message
 
 router = APIRouter(prefix="/messages", tags=["messages"])
 
@@ -38,6 +38,11 @@ async def thread_route(
     contact_id: UUID, actor: ActorDep, session: SessionDep
 ) -> dict[str, Any]:
     return await list_thread(session, actor, contact_id)
+
+
+@router.delete("/threads/{contact_id}")
+async def delete_thread_route(contact_id: UUID, actor: ActorDep, session: SessionDep) -> dict[str, int]:
+    return await delete_thread(session, actor, contact_id)
 
 
 @router.post("", status_code=201)

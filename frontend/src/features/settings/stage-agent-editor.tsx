@@ -27,12 +27,12 @@ const TRIGGERS: Record<string, string> = {
   moved_closed: "Сделка уже закрыта",
 };
 const NEXT_ACTIONS: Record<ScenarioNextAction, string> = {
-  after_delay: "Написать через X минут",
-  stage_interval: "Продолжить по интервалу этапа",
-  progressive: "Касаться прогрессивно",
-  client_time: "Написать в указанную клиентом дату",
+  after_delay: "Ждать X минут → напомнить",
+  stage_interval: "Ждать → напоминать по интервалу этапа",
+  progressive: "Ждать → напоминать прогрессивно",
+  client_time: "Ждать до даты клиента → написать",
   transition: "Переход",
-  stop: "Не планировать касания",
+  stop: "Не писать первым",
 };
 const STOP_RESPONSES = new Set(["stop", "reply_stop", "handoff"]);
 const STOP_TRIGGERS = new Set(["hard_refusal", "never_contact", "wrong_contact", "moved_closed"]);
@@ -42,8 +42,8 @@ const label = "block space-y-1 text-[12px] text-muted";
 function normalizeRule(rule: ScenarioRule): ScenarioRule {
   const action = ["dont_rush", "progressive", "defer"].includes(rule.action) ? "reply" : rule.action;
   const stopped = STOP_RESPONSES.has(action) || STOP_TRIGGERS.has(rule.trigger);
-  const next_action = stopped ? "stop" : rule.next_action ?? (rule.target_stage ? "transition" : "stage_interval");
-  return { ...rule, action, next_action, target_stage: next_action === "transition" ? rule.target_stage : null };
+  const next_action = stopped ? "stop" : rule.next_action === "transition" ? "stage_interval" : rule.next_action ?? "stage_interval";
+  return { ...rule, action, next_action, after_wait_action: rule.after_wait_action ?? "stage_interval", target_stage: stopped ? null : rule.target_stage };
 }
 function newRule(trigger: string): ScenarioRule {
   return normalizeRule({
@@ -54,9 +54,6 @@ function newRule(trigger: string): ScenarioRule {
     template: null, target_stage: null,
     schedule: { mode: "preserve", delay_value: null, delay_unit: null, sequence: [] }, instruction: "",
   });
-}
-function defaultRules(): ScenarioRule[] {
-  return Object.keys(TRIGGERS).filter((key) => !["facts_learned", "moved_closed"].includes(key)).map(newRule);
 }
 function customEventId(): string {
   return "event_" + Array.from(crypto.getRandomValues(new Uint32Array(4)),
@@ -86,10 +83,16 @@ export function StageAgentEditorModal({
   stage: Stage; siblingStageNames: string[]; vocabulary: StageVocabulary;
   onClose: () => void; onSaved: (stage: Stage) => void;
 }) {
-  const initial = (stage.settings?.ai as StageAgentConfig | undefined) ?? vocabulary.defaults;
+  const preset = vocabulary.stage_presets?.find((item) =>
+    stage.type === "WON" || stage.type === "LOST"
+      ? item.type === stage.type
+      : item.type === stage.type && item.name === stage.name,
+  );
+  const initial = (stage.settings?.ai as StageAgentConfig | undefined) ?? preset?.ai ?? vocabulary.defaults;
   const [config, setConfig] = useState<StageAgentConfig>(() => ({
     ...vocabulary.defaults, ...initial, touch: { ...vocabulary.defaults.touch, ...initial.touch },
-    scenarios: initial.scenarios?.length ? initial.scenarios.map(normalizeRule) : defaultRules(),
+    // An explicitly empty list is a saved user choice, especially on closed stages.
+    scenarios: (initial.scenarios ?? []).map(normalizeRule),
   }));
   const [defaults, setDefaults] = useState<FollowupDefaults | null>(null);
   const [busy, setBusy] = useState(false);
@@ -103,6 +106,26 @@ export function StageAgentEditorModal({
   }, []);
   function update(patch: Partial<StageAgentConfig>) {
     setConfig((previous) => ({ ...previous, ...patch }));
+  }
+  function applyPreset() {
+    if (!preset) return;
+    const missing = preset.ai.scenarios.flatMap((rule) =>
+      rule.target_stage && !siblingStageNames.includes(rule.target_stage) ? [rule.target_stage] : [],
+    );
+    if (missing.length) {
+      setError("Для базовых переходов нужны этапы: " + [...new Set(missing)].join(", "));
+      return;
+    }
+    if (!window.confirm("Заменить цель и все сценарии этого этапа базовыми? Изменения вступят в силу только после сохранения.")) return;
+    const base = structuredClone(preset.ai);
+    update({
+      goal: base.goal,
+      scenarios: base.scenarios.map(normalizeRule),
+      questions_enabled: base.questions_enabled,
+      required_fields: [], strategy_steps: [], transition: base.transition,
+      ...(stage.type !== "OPEN" ? { ai_enabled: false, touch: { ...config.touch, enabled: false } } : {}),
+    });
+    setError("");
   }
   function updateRule(index: number, patch: Partial<ScenarioRule>) {
     setConfig((previous) => ({
@@ -119,17 +142,21 @@ export function StageAgentEditorModal({
     });
   }
   function describeNext(rule: ScenarioRule): string {
+    if (!config.touch.enabled) return "Плановые касания на этапе выключены. Этот план начнёт работать после их включения.";
+    const continuation = rule.after_wait_action === "progressive"
+      ? "Это будет первое напоминание прогрессивной цепочки; затем паузы со второго интервала из общих настроек."
+      : "После отправки — интервал и лимит этапа.";
     switch (rule.next_action) {
       case "after_delay":
-        return "Без ответа клиента: одно касание через " + (defaults?.followup_delay_minutes ?? "X") + " мин., затем интервалы и лимит этапа.";
+        return "Ждём ответа " + (defaults?.followup_delay_minutes ?? "X") + " мин. Если клиент молчит — отправляем напоминание. " + continuation;
       case "progressive":
         return defaults
-          ? "Без ответа: интервалы " + defaults.progressive_intervals_days.join(" → ") +
-            " дн. от предыдущего успешного касания. " +
-            (defaults.delete_after_progressive ? "После последнего — ожидание " + defaults.progressive_final_wait_days + " дн., затем удаление лида." : "После последнего — остановка касаний.")
+          ? "Ждём ответа " + defaults.progressive_intervals_days[0] + " дн. Затем, если клиент молчит, напоминания с паузами " + defaults.progressive_intervals_days.join(" → ") +
+            " дн. Первое число — ожидание после ответа ИИ, остальные — после успешной отправки. " +
+            "После последнего ждём ещё " + defaults.progressive_final_wait_days + " дн., затем " + (defaults.delete_after_progressive ? "удаляем лид по общей настройке." : "сохраняем лид в архиве с историей.")
           : "Интервалы, срок ожидания и удаление задаются в общих настройках.";
       case "client_time":
-        return "Дата извлекается из сообщения клиента. Если она непонятна, касание не назначается. После отправки — интервалы этапа.";
+        return "До даты клиента не пишем. Если дата непонятна — в карточке и фильтре появится «Нужно уточнить дату». " + continuation;
       case "transition":
         return "Только выбранный этап; дальше действуют его настройки. Разрешение на переход проверяет backend.";
       case "stop":
@@ -137,6 +164,7 @@ export function StageAgentEditorModal({
           ? "ИИ и все касания выключаются для этого лида."
           : "Новых касаний не будет; ИИ продолжит отвечать, если клиент напишет сам.";
       default:
+        if (rule.target_stage) return "Ждём ответа по интервалу выбранного этапа. Повторы — до его лимита; неудачный переход сохраняет план на текущем этапе.";
         return config.touch.max_touches === 0 ? "Напоминания выключены: лимит равен 0." : "Если клиент не ответил: писать каждые " + Math.max(1, Math.round(config.touch.delay_hours / 24)) + " дн., всего не более " + config.touch.max_touches + " сообщений. Затем прекратить напоминания; лид не удалять. Часы отправки — из общих настроек.";
     }
   }
@@ -144,7 +172,7 @@ export function StageAgentEditorModal({
     event.preventDefault();
     if (busy) return;
     if (config.scenarios.some((rule) => rule.next_action === "transition" && !rule.target_stage)) {
-      setError("Для каждого действия «Переход» выберите целевой этап."); return;
+      setError("Выберите целевой этап."); return;
     }
     if (new Set(config.scenarios.map((rule) => rule.trigger)).size !== config.scenarios.length) {
       setError("Один триггер не может встречаться в нескольких сценариях."); return;
@@ -206,14 +234,19 @@ export function StageAgentEditorModal({
           </label>
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-[14px] font-bold text-heading">Сценарии: ответ сейчас и действие дальше</h3>
-              <button type="button" className="text-[12px] font-semibold text-accent hover:underline"
-                onClick={() => update({ scenarios: [...config.scenarios, ...defaultRules().filter((rule) => !config.scenarios.some((existing) => existing.trigger === rule.trigger))].slice(0, vocabulary.limits.scenarios) })}>
-                Добавить недостающие базовые
-              </button>
+              <h3 className="text-[14px] font-bold text-heading">Сценарии: ответ сейчас и ожидание клиента</h3>
+              {preset && <button type="button" className="text-[12px] font-semibold text-accent hover:underline"
+                onClick={applyPreset}>
+                Базовые цель и сценарии
+              </button>}
             </div>
-            <p className="text-[12px] text-muted">X минут и прогрессивные интервалы меняются в «Общие настройки → Действия ИИ после сценария». Любой ответ клиента отменяет предыдущую цепочку и удаление.</p>
+            <p className="text-[12px] text-muted">Пока ждём ответа, ИИ не пишет повторно. Если клиент ответил — прежнее напоминание отменяется и выбирается новый сценарий. Часы отправки, X минут и прогрессивные интервалы — в общих настройках.</p>
             <p className="text-[12px] text-muted">Опишите, как понять событие, и приведите примеры фраз клиента. ИИ сопоставляет их по смыслу. Если подходят несколько сценариев, выбирается самый конкретный, а при равном совпадении — первый в списке.</p>
+            {config.scenarios.length === 0 && <p className="rounded-xl border border-line p-3 text-[12px] text-muted">
+              {stage.type === "WON" || stage.type === "LOST"
+                ? "Конечный этап: базовых сценариев нет, автоматическое привлечение завершено."
+                : "Сценариев нет. Добавьте свой или загрузите базовые цель и сценарии."}
+            </p>}
             {config.scenarios.map((rule, index) => {
               const isHandoffTrigger = STOP_TRIGGERS.has(rule.trigger);
               const stopped = isHandoffTrigger || STOP_RESPONSES.has(rule.action);
@@ -236,27 +269,31 @@ export function StageAgentEditorModal({
                         : undefined}
                     />
                   </label>
-                  <label className={label}>Действие ИИ дальше
+                  <label className={label}>Если клиент не ответит
                     <CustomSelect
                       value={rule.next_action ?? "stage_interval"}
                       disabled={stopped}
                       onChange={(newAction) => updateRule(index, {
                         next_action: newAction as ScenarioNextAction,
-                        target_stage: newAction === "transition" ? rule.target_stage : null,
                       })}
-                      options={Object.entries(NEXT_ACTIONS).map(([value, label]) => ({ value, label }))}
+                      options={Object.entries(NEXT_ACTIONS).filter(([value]) => value !== "transition").map(([value, label]) => ({ value, label }))}
                     />
                   </label>
                   <button type="button" aria-label="Удалить сценарий"
                     onClick={() => update({ scenarios: config.scenarios.filter((_, i) => i !== index) })}
                     className="rounded-lg border border-line p-2.5 text-muted hover:bg-hovered"><Trash2 size={15} /></button>
                 </div>
-                {rule.next_action === "transition" && !stopped && <label className={label}>Перевести на этап
+                {!stopped && ["after_delay", "client_time"].includes(rule.next_action ?? "") && <label className={label}>После напоминания, если ответа всё ещё нет
+                  <CustomSelect value={rule.after_wait_action ?? "stage_interval"}
+                    onChange={(value) => updateRule(index, { after_wait_action: value as ScenarioRule["after_wait_action"] })}
+                    options={[{ value: "stage_interval", label: "Продолжить по интервалу этапа" }, { value: "progressive", label: "Продолжить прогрессивно" }]} />
+                </label>}
+                {!stopped && <label className={label}>Изменить этап сейчас — независимо от ожидания
                   <CustomSelect
                     value={rule.target_stage ?? ""}
-                    placeholder="Выберите этап"
+                    placeholder="Не менять этап"
                     onChange={(targetStage) => updateRule(index, { target_stage: targetStage || null })}
-                    options={siblingStageNames.map((name) => ({ value: name, label: name }))}
+                    options={[{ value: "", label: "Не менять этап" }, ...siblingStageNames.map((name) => ({ value: name, label: name }))]}
                   />
                 </label>}
                 {rule.action === "send_template" && <label className={label}>Имя шаблона
@@ -264,6 +301,10 @@ export function StageAgentEditorModal({
                 </label>}
                 {rule.action === "reply_stop" && <label className={label}>Текст последнего ответа (необязательно)
                   <input value={rule.instruction} onChange={(e) => updateRule(index, { instruction: e.target.value })} className={field} />
+                </label>}
+                {rule.action === "reply" && <label className={label}>Как отвечать в этом сценарии (необязательно)
+                  <textarea rows={2} maxLength={2000} value={rule.instruction}
+                    onChange={(e) => updateRule(index, { instruction: e.target.value })} className={field} />
                 </label>}
                 <p className={rule.next_action === "progressive" && defaults?.delete_after_progressive ? "text-[12px] text-warn" : "text-[12px] text-muted"}>{describeNext(rule)}</p>
               </div>;

@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ChannelChips } from "@/components/ui/channel-chips";
 import { Panel } from "@/components/ui/panel";
 import { TabButton } from "@/components/ui/tab-button";
+import { CustomSelect } from "@/components/ui/custom-select";
 import { api } from "@/lib/api";
 import { AddClientDialog } from "./add-client-dialog";
 import { ClientDrawer } from "./client-drawer";
@@ -134,9 +135,9 @@ function LeadCard({
           {lead.notes || "Без примечания"}
         </span>
       </div>
-      {!lead.ai_paused && (lead.first_touch_pending || lead.next_touch_at) && (
+      {(lead.touch_reason || !lead.ai_paused) && (
         <p className="mt-2 truncate text-[10px] text-muted">
-          {lead.touch_status === "DELETE_PENDING" ? "Удаление без ответа" : lead.first_touch_pending ? "Первое касание" : "Следующее касание"}: {lead.next_touch_at ? new Date(lead.next_touch_at).toLocaleString("ru-RU") : "в очереди"}
+          {lead.touch_reason || (lead.next_touch_at ? `${lead.first_touch_pending ? "Первое касание" : "Ждём ответа до"}: ${new Date(lead.next_touch_at).toLocaleString("ru-RU")}` : "Следующее действие не назначено")}
         </p>
       )}
 
@@ -214,6 +215,7 @@ export function ClientsBoard() {
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const [touchFilter, setTouchFilter] = useState("active");
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -250,7 +252,7 @@ export function ClientsBoard() {
   const stages = [...(pipeline?.stages ?? [])].sort((a, b) => a.position - b.position);
   const boardLeads = leads.filter((lead) => lead.pipeline_id === pipelineId);
   const needle = search.trim().toLocaleLowerCase("ru-RU");
-  const visibleLeads = needle
+  const searchedLeads = needle
     ? boardLeads.filter((lead) => {
         const contact = lead.contact_id ? contactsById.get(lead.contact_id) : undefined;
         return [
@@ -267,6 +269,13 @@ export function ClientsBoard() {
           .includes(needle);
       })
     : boardLeads;
+  const visibleLeads = searchedLeads.filter((lead) => {
+    if (touchFilter === "archive") return lead.touch_status === "ARCHIVED";
+    if (touchFilter === "completed") return ["COMPLETED", "SENT"].includes(lead.touch_status ?? "");
+    if (touchFilter === "needs_plan") return ["NEEDS_DATE", "NEEDS_PLAN"].includes(lead.touch_status ?? "") || (lead.status === "OPEN" && !lead.ai_paused && !lead.next_touch_at && (!lead.touch_status || ["PLANNED", "RETRY"].includes(lead.touch_status)));
+    if (touchFilter === "stopped") return lead.ai_paused || ["CANCELLED", "PAUSED", "WAITING_REVIEW"].includes(lead.touch_status ?? "");
+    return lead.touch_status !== "ARCHIVED";
+  });
 
   /** Dragging only asks; the card moves once the backend — or the operator — says so. */
   async function move(event: DragEndEvent) {
@@ -328,6 +337,13 @@ export function ClientsBoard() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <StatBar leads={boardLeads} stages={stages} />
+        <CustomSelect className="w-60" value={touchFilter} onChange={setTouchFilter} options={[
+          { value: "active", label: "Все, кроме архива" },
+          { value: "needs_plan", label: "Без плана / нужна дата" },
+          { value: "completed", label: "Цепочка завершена" },
+          { value: "stopped", label: "На паузе / без инициативы" },
+          { value: "archive", label: "Архив: нет ответа" },
+        ]} />
 
         {boards.length > 1 &&
           boards.map((board) => (

@@ -8,15 +8,15 @@ conversations they are responsible for.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 import structlog
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.core.context import ActorContext, RecordScope
 from app.models import (
@@ -26,10 +26,10 @@ from app.models import (
     Integration,
     Lead,
     Message,
-    Pipeline,
     PipelineStage,
 )
 from app.modules.engine import schedule as touch_schedule
+from app.modules.engine.guardrails import sanitize_ai_reply
 from app.modules.entities.service import serialize
 from app.modules.integrations.service import require_waha
 from app.modules.integrations.transcription import transcribe_voice
@@ -42,12 +42,10 @@ from app.modules.integrations.waha import (
     resolve_phone_chat_id,
     send_text,
 )
-from app.modules.leads.schemas import LeadCreate
-from app.modules.leads.service import create_lead_in_transaction
 from app.modules.messages.schemas import DIRECTION_IN, DIRECTION_OUT, MessageSend
 from app.modules.outbox.service import emit
 from app.shared.audit import add_audit
-from app.shared.time import utcnow
+from app.shared.time import as_utc, utcnow
 
 logger = structlog.get_logger(__name__)
 
@@ -96,66 +94,6 @@ async def _lead_for_contact(
             .limit(1)
         )
     ).scalar_one_or_none()
-
-
-async def _default_lead_destination(
-    session: AsyncSession, organization_id: UUID
-) -> tuple[UUID, UUID] | None:
-    pipelines = list(
-        (
-            await session.execute(
-                select(Pipeline)
-                .where(
-                    Pipeline.organization_id == organization_id,
-                    Pipeline.entity_type == "lead",
-                )
-                .options(selectinload(Pipeline.stages))
-                .order_by(Pipeline.created_at, Pipeline.id)
-            )
-        )
-        .scalars()
-        .unique()
-    )
-    if not pipelines:
-        return None
-    pipeline = next(
-        (item for item in pipelines if bool((item.settings or {}).get("is_default"))),
-        pipelines[0],
-    )
-    stages = sorted(pipeline.stages, key=lambda item: item.position)
-    if not stages:
-        return None
-    return pipeline.id, stages[0].id
-
-
-async def _ensure_inbound_lead(
-    session: AsyncSession, actor: ActorContext, contact: Contact
-) -> Lead | None:
-    lead = await _lead_for_contact(session, actor.organization_id, contact.id)
-    if lead is not None:
-        return lead
-    destination = await _default_lead_destination(session, actor.organization_id)
-    if destination is None:
-        logger.warning(
-            "inbound_lead_not_created",
-            organization_id=str(actor.organization_id),
-            contact_id=str(contact.id),
-            reason="no_lead_pipeline_stage",
-        )
-        return None
-    pipeline_id, stage_id = destination
-    return await create_lead_in_transaction(
-        session,
-        actor,
-        LeadCreate(
-            title=_contact_name(contact) or contact.phone or "WhatsApp client",
-            contact_id=contact.id,
-            pipeline_id=pipeline_id,
-            stage_id=stage_id,
-            source="whatsapp",
-        ),
-        source="INTEGRATION",
-    )
 
 
 async def list_threads(
@@ -273,6 +211,52 @@ async def list_thread(
     }
 
 
+async def delete_thread(
+    session: AsyncSession, actor: ActorContext, contact_id: UUID
+) -> dict[str, int]:
+    """Clear a CRM conversation while preserving its client card and lead.
+
+    The clear timestamp prevents the next WAHA history reconciliation from bringing
+    all deleted provider history straight back into the inbox. Messages received
+    after the clear remain visible normally.
+    """
+    actor.require("messages.send")
+    contact = await _visible_contact(session, actor, contact_id)
+    cleared_at = utcnow()
+    contact.custom_data = {
+        **(contact.custom_data or {}),
+        "messages_cleared_at": cleared_at.isoformat(),
+    }
+    deleted = await session.execute(
+        delete(Message).where(
+            Message.organization_id == actor.organization_id,
+            Message.contact_id == contact.id,
+        )
+    )
+    add_audit(
+        session,
+        actor,
+        action="message.thread_delete",
+        entity_type="contact",
+        entity_id=contact.id,
+        old_values=None,
+        new_values={"deleted_messages": int(deleted.rowcount or 0)},
+        reason="Conversation cleared by user",
+    )
+    await session.commit()
+    return {"deleted": int(deleted.rowcount or 0)}
+
+
+def _thread_clear_cutoff(contact: Contact) -> datetime | None:
+    raw = (contact.custom_data or {}).get("messages_cleared_at")
+    if not raw:
+        return None
+    try:
+        return as_utc(datetime.fromisoformat(str(raw)))
+    except ValueError:
+        return None
+
+
 async def _sync_whatsapp_history(
     session: AsyncSession, actor: ActorContext, contact: Contact
 ) -> int:
@@ -289,6 +273,11 @@ async def _sync_whatsapp_history(
             reason=str(exc.detail) if isinstance(exc, HTTPException) else str(exc),
         )
         return 0
+    if not history:
+        return 0
+    cutoff = _thread_clear_cutoff(contact)
+    if cutoff is not None:
+        history = [item for item in history if as_utc(item["occurred_at"]) > cutoff]
     if not history:
         return 0
 
@@ -371,6 +360,10 @@ async def send_message(
     not recorded — is logged with the provider id so it can be reconciled by hand.
     """
     actor.require("messages.send")
+    if source == "AI_AUTOPILOT":
+        data = data.model_copy(update={"body": sanitize_ai_reply(data.body)})
+        if not data.body:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "AI reply is empty")
     contact = await _visible_contact(session, actor, data.contact_id)
     lead = await _lead_for_contact(session, actor.organization_id, contact.id)
     if source != "AI_AUTOPILOT" and lead is not None and not lead.ai_paused:
@@ -493,11 +486,14 @@ async def record_inbound(
     direction: str = DIRECTION_IN,
     media: tuple[str, str] | None = None,
 ) -> Message | None:
-    """Store one provider message against a contact, creating it if new.
+    """Store a provider message only when its sender is already a CRM contact.
 
-    This includes messages sent from WhatsApp itself: the inbox is backed by the CRM
-    table rather than live provider history, so ignoring ``fromMe`` would hide manual
-    manager replies. The webhook is token-authenticated and provider ids are unique.
+    The WhatsApp account may receive spam, personal messages and conversations that
+    belong to another workspace. A webhook is not permission to create CRM data:
+    unknown senders are deliberately ignored before a Contact, Lead, Message, audit
+    record or outbox event can be written. This includes manual WhatsApp messages to
+    unknown numbers. Existing CRM contacts keep their history even when they do not
+    currently have an open lead.
 
     ``media`` is ``(url, mimetype)`` for a message WAHA reported as having an
     attachment but no caption. A voice note is transcribed and stored as ordinary
@@ -541,72 +537,36 @@ async def record_inbound(
         if duplicate is not None:
             return None
 
-    contact = (
-        await session.execute(
-            select(Contact).where(
-                Contact.organization_id == integration.organization_id,
-                Contact.phone == phone,
-            )
-        )
-    ).scalar_one_or_none()
-    if contact is None:
-        actor.require("contacts.create")
-        candidate = Contact(
-            organization_id=integration.organization_id,
-            first_name=(display_name or phone)[:120],
-            phone=phone,
-            # They wrote from this number, so it is their handle until someone edits it.
-            whatsapp=phone,
-        )
-        try:
-            async with session.begin_nested():
-                session.add(candidate)
-                await session.flush()
-        except IntegrityError:
-            # A concurrent webhook may have created the same phone while this request
-            # was resolving its LID. The unique constraint identifies the winner.
-            contact = (
-                await session.execute(
-                    select(Contact).where(
-                        Contact.organization_id == integration.organization_id,
-                        Contact.phone == phone,
-                    )
+    contacts = list(
+        (
+            await session.execute(
+                select(Contact).where(
+                    Contact.organization_id == integration.organization_id,
+                    or_(Contact.phone == phone, Contact.whatsapp == phone),
                 )
-            ).scalar_one()
-        else:
-            contact = candidate
-            add_audit(
-                session,
-                actor,
-                action="contact.create",
-                entity_type="contact",
-                entity_id=contact.id,
-                old_values=None,
-                new_values={
-                    "first_name": contact.first_name,
-                    "phone": contact.phone,
-                    "source": "whatsapp",
-                },
-                reason="Created from authenticated WAHA webhook",
-                source="INTEGRATION",
             )
-            emit(
-                session,
-                actor,
-                event_type="contact.created",
-                aggregate_type="contact",
-                aggregate_id=contact.id,
-                payload={
-                    "entity_type": "contact",
-                    "id": str(contact.id),
-                    "first_name": contact.first_name,
-                    "phone": contact.phone,
-                    "source": "whatsapp",
-                },
-                source="INTEGRATION",
+        ).scalars()
+    )
+    if len(contacts) != 1:
+        if len(contacts) > 1:
+            logger.warning(
+                "inbound_sender_matches_multiple_contacts",
+                organization_id=str(integration.organization_id),
+                phone_suffix=phone[-4:],
+                contact_count=len(contacts),
             )
+        logger.info(
+            "inbound_sender_ignored",
+            organization_id=str(integration.organization_id),
+            phone_suffix=phone[-4:],
+            direction=direction,
+        )
+        return None
+    contact = contacts[0]
 
-    lead = await _ensure_inbound_lead(session, actor, contact)
+    # A message must never create a lead. The customer card is the explicit
+    # admission to this CRM; messages only attach to it when it already exists.
+    lead = await _lead_for_contact(session, integration.organization_id, contact.id)
     if lead is not None:
         await session.execute(select(Lead.id).where(Lead.id == lead.id).with_for_update())
     message = Message(

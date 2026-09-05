@@ -73,6 +73,11 @@ class LeadAttentionControl(BaseModel):
 
 
 class LeadTouchOut(BaseModel):
+    schedule_reason: str | None = None
+    waiting_for_reply: bool = False
+    next_after_send_days: float | None = None
+    reminders_sent: int = 0
+    reminder_limit: int = 0
     followup_plan: dict[str, Any] = Field(default_factory=dict)
     first_touch_pending: bool
     first_touch_at: datetime | None
@@ -117,6 +122,7 @@ class LeadOut(BaseModel):
     next_touch_at: datetime | None = None
     first_touch_pending: bool = False
     touch_status: str | None = None
+    touch_reason: str | None = None
     #: Drives the board's "no movement for N" pill, so a stalled card is visible.
     updated_at: datetime
     version: int

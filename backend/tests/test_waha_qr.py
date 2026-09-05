@@ -5,6 +5,32 @@ from typing import Any
 from app.modules.integrations import waha
 
 
+async def test_phone_check_uses_gows_verified_phone_when_chat_id_is_a_lid(monkeypatch) -> None:
+    async def fake_request(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "numberExists": True,
+            "chatId": "123456789@lid",
+            "pn": "77015662788@c.us",
+        }
+
+    monkeypatch.setattr(waha, "_request", fake_request)
+    chat_id = await waha.check_phone_exists(
+        waha.WahaConfig(base_url="http://waha:3000", session="org_test"), "api-key", "77015662788"
+    )
+    assert chat_id == "77015662788@c.us"
+
+
+async def test_phone_check_uses_verified_requested_number_when_old_gows_omits_pn(monkeypatch) -> None:
+    async def fake_request(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"numberExists": True, "chatId": "123456789@lid"}
+
+    monkeypatch.setattr(waha, "_request", fake_request)
+    chat_id = await waha.check_phone_exists(
+        waha.WahaConfig(base_url="http://waha:3000", session="org_test"), "api-key", "77473111837"
+    )
+    assert chat_id == "77473111837@c.us"
+
+
 async def test_failed_qr_session_is_recreated_with_authenticated_webhook(
     monkeypatch,
 ) -> None:

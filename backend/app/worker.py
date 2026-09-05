@@ -34,10 +34,10 @@ celery_app.conf.update(
             "task": "automations.run_due",
             "schedule": float(settings.automation_poll_seconds),
         },
-        # "autopilot-relay": {
-        #     "task": "autopilot.relay",
-        #     "schedule": float(settings.autopilot_poll_seconds),
-        # },
+        "autopilot-relay": {
+            "task": "autopilot.relay",
+            "schedule": float(settings.autopilot_poll_seconds),
+        },
         "autopilot-touches": {
             "task": "autopilot.touches",
             "schedule": float(settings.autopilot_touch_poll_seconds),

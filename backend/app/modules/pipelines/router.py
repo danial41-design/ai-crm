@@ -4,6 +4,7 @@ from fastapi import APIRouter, Body
 
 from app.api.deps import ActorDep, SessionDep
 from app.models import Pipeline, PipelineStage, PipelineTransition
+from app.modules.pipelines.defaults import default_stage_presets
 from app.modules.pipelines.schemas import (
     PipelineCreate,
     PipelineOut,
@@ -37,7 +38,7 @@ router = APIRouter(prefix="/pipelines", tags=["pipelines"])
 async def agent_config_vocabulary(actor: ActorDep) -> dict[str, object]:
     """The allowed stage-agent vocabulary, for the stage editor and the AI architect."""
     actor.require("pipelines.read")
-    return vocabulary()
+    return {**vocabulary(), "stage_presets": default_stage_presets()}
 
 
 @router.get("", response_model=list[PipelineOut])
@@ -60,9 +61,7 @@ async def update_route(
     pipeline_id: UUID, data: PipelineUpdate, actor: ActorDep, session: SessionDep
 ) -> dict[str, object]:
     values = data.model_dump(exclude_unset=True, exclude={"reason"})
-    return await update_pipeline(
-        session, actor, pipeline_id, values=values, reason=data.reason
-    )
+    return await update_pipeline(session, actor, pipeline_id, values=values, reason=data.reason)
 
 
 @router.delete("/{pipeline_id}")
@@ -125,6 +124,4 @@ async def update_transition_route(
     actor: ActorDep,
     session: SessionDep,
 ) -> PipelineTransition:
-    return await update_transition(
-        session, actor, pipeline_id, transition_id, enabled=data.enabled
-    )
+    return await update_transition(session, actor, pipeline_id, transition_id, enabled=data.enabled)

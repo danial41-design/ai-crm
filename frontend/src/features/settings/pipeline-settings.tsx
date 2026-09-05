@@ -55,6 +55,7 @@ export function PipelineSettings() {
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") ?? "").trim();
     if (!name || busy) return;
+    const formElement = event.currentTarget;
     setBusy(true);
     setError("");
     try {
@@ -64,20 +65,12 @@ export function PipelineSettings() {
           name,
           entity_type: "lead",
           settings: { is_default: pipelines.length === 0 },
-          stages: [
-            { name: "Новый", position: 0, probability: 5, type: "OPEN", settings: {} },
-            { name: "В работе", position: 1, probability: 30, type: "OPEN", settings: {} },
-          ],
+          use_default_stages: true,
         }),
       });
-      event.currentTarget.reset();
+      formElement.reset();
       await load();
       setPipelineId(created.id);
-      const ordered = [...created.stages].sort((a, b) => a.position - b.position);
-      if (ordered.length === 2) {
-        await createTransition(created.id, ordered[0].id, ordered[1].id);
-        await createTransition(created.id, ordered[1].id, ordered[0].id);
-      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Создать воронку не удалось.");
     } finally {

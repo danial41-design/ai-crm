@@ -758,3 +758,36 @@ async def test_relay_handles_an_inbound_message_exactly_once(
     assert first["handled"] == 1
     assert second["handled"] == 0 and second["skipped"] == 0 and second["failed"] == 0
     assert sent == ["Здравствуйте!"]
+
+
+@pytest.mark.asyncio
+async def test_relay_waits_for_the_last_message_in_a_client_burst(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await fixture.connect_waha(monkeypatch)
+    fixture.organization.settings = {"autopilot": {"reply_after_inbound_seconds": 0}}
+    await fixture.session.commit()
+    pipeline, stage1, _stage2 = await fixture.add_pipeline(
+        StageConfig.model_validate({"goal": "Ответить", "transition": {"on_complete": "manual"}})
+    )
+    contact, lead = await fixture.add_lead(pipeline, stage1)
+    integration = (await fixture.session.execute(select(Integration))).scalar_one()
+    first = await record_inbound(
+        fixture.session, fixture.actor, integration, "77010000001@c.us", "Нужна", "burst-1", None
+    )
+    second = await record_inbound(
+        fixture.session, fixture.actor, integration, "77010000001@c.us", "автоматизация", "burst-2", None
+    )
+    assert first is not None and second is not None
+    handled: list[object] = []
+
+    async def fake_turn(*args: object, **kwargs: object) -> turn_module.TurnOutcome:
+        del kwargs
+        handled.append(args[-1])
+        return turn_module.TurnOutcome("handled")
+
+    monkeypatch.setattr(relay_module, "run_turn", fake_turn)
+    result = await relay_module.relay_batch(fixture.session)
+
+    assert result == {"handled": 1, "skipped": 1, "failed": 0}
+    assert handled == [second.id]

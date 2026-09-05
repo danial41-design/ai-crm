@@ -112,7 +112,8 @@ async def test_unknown_model_event_cannot_start_the_custom_progressive_chain(fix
     state = await fixture.session.scalar(
         select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead.id)
     )
-    assert state.followup_plan == {}
+    assert state.followup_plan.get("mode") != "progressive"
+    assert state.touch_status == "PLANNED"
 
 
 async def test_custom_date_event_schedules_without_immediate_reply(fixture, monkeypatch):
@@ -154,4 +155,5 @@ async def test_refusal_still_stops_instead_of_running_custom_followup(fixture, m
     )
     assert lead.ai_paused and not sent
     assert state.next_attempt_at is None
-    assert state.followup_plan == {}
+    assert state.followup_plan.get("mode") != "progressive"
+    assert state.touch_status == "PAUSED"

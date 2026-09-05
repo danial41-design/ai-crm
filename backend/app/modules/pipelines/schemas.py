@@ -35,6 +35,7 @@ class PipelineCreate(BaseModel):
     entity_type: str = Field(default="lead", pattern="^(lead|deal)$")
     settings: dict[str, Any] = Field(default_factory=dict)
     stages: list[StageCreate] = Field(default_factory=list, max_length=50)
+    use_default_stages: bool = False
 
 
 class PipelineUpdate(BaseModel):

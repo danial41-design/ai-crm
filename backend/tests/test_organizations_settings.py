@@ -8,10 +8,15 @@ from pydantic import ValidationError
 
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
+    OrganizationUpdate,
     read_autopilot_settings,
     write_autopilot_settings,
 )
-from app.modules.organizations.service import serialize_current, update_autopilot_settings
+from app.modules.organizations.service import (
+    serialize_current,
+    update_autopilot_settings,
+    update_current,
+)
 from tests.test_engine import Fixture
 
 
@@ -89,3 +94,21 @@ async def test_update_autopilot_settings_persists_and_audits(fixture: Fixture) -
 async def test_serialize_current_includes_autopilot_settings(fixture: Fixture) -> None:
     out = serialize_current(fixture.organization)
     assert out["autopilot"] == AutopilotOrgSettings().model_dump(mode="json")
+
+
+async def test_owner_can_update_every_organization_profile_field(fixture: Fixture) -> None:
+    result = await update_current(
+        fixture.session,
+        fixture.actor,
+        OrganizationUpdate(
+            name="Updated CRM",
+            country="KZ",
+            city="Astana",
+            timezone="Asia/Qyzylorda",
+            currency="KZT",
+            business_type="B2B sales",
+        ),
+    )
+    assert result["name"] == "Updated CRM"
+    assert result["timezone"] == "Asia/Qyzylorda"
+    assert result["business_type"] == "B2B sales"

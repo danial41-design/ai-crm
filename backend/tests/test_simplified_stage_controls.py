@@ -122,16 +122,17 @@ async def test_24_hour_interval_with_limit_three_stops_without_deleting(fixture)
         )
     assert state.touches_sent == 3
     assert state.next_attempt_at is None
-    assert state.touch_status == schedule.SENT
+    assert state.touch_status == schedule.COMPLETED
     assert lead in fixture.session
 
 
 def test_new_funnels_no_longer_generate_strategy_steps():
-    from app.modules.csv_import.planner import _b2b_stage_ai as csv_defaults
-    from app.modules.onboarding.service import _b2b_stage_ai as onboarding_defaults
+    from app.modules.csv_import.planner import deterministic_plan
+    from app.modules.onboarding.service import fallback_blueprint
 
-    for factory in (csv_defaults, onboarding_defaults):
-        assert factory("Новые", "Согласовать встречу", terminal=False)["strategy_steps"] == []
+    imported = deterministic_plan(headers=["phone"], pipeline_id=None, existing_pipeline=None)
+    for plan in (imported, fallback_blueprint()):
+        assert all(stage.ai.strategy_steps == [] for stage in plan.stages)
 
 
 def test_removed_first_touch_delay_is_ignored_for_old_stage_json():

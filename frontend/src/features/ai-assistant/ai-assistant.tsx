@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, CheckCircle2, FileSpreadsheet, Loader2, Paperclip, Send, ShieldAlert, Wrench, X, XCircle } from "lucide-react";
+import { Bot, CheckCircle2, Clock3, Loader2, Minus, Paperclip, Plus, Send, ShieldAlert, Wrench, XCircle } from "lucide-react";
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 import { PendingActionModal } from "@/components/pending-action-modal";
 import { api, readExecutionStream, type ServerEvent } from "@/lib/api";
@@ -38,27 +38,6 @@ function importPending(response: ImportPreviewResponse): PendingAction {
   };
 }
 
-function describeImportPlan(response: ImportPreviewResponse): string {
-  const pipeline = (response.preview.pipeline ?? {}) as { mode?: string; name?: string };
-  const counts = response.counts;
-  const providerNote =
-    response.provider === "deterministic_fallback"
-      ? " ИИ был недоступен, использовано сопоставление по заголовкам колонок."
-      : "";
-  const pipelineNote =
-    pipeline.mode === "new"
-      ? `предложена новая воронка «${pipeline.name}»`
-      : `используется выбранная воронка`;
-  if (!counts.to_import) {
-    return `В файле нет новых клиентов для импорта (дубликатов: ${counts.duplicates_in_crm ?? 0}, без данных: ${counts.invalid ?? 0}).${providerNote}`;
-  }
-  return (
-    `Разобрал файл: ${pipelineNote}, к добавлению ${counts.to_import} из ${counts.rows_total} строк ` +
-    `(уже в CRM: ${counts.duplicates_in_crm ?? 0}, без данных: ${counts.invalid ?? 0}). ` +
-    `Проверьте план и подтвердите.${providerNote}`
-  );
-}
-
 type ChatMessage = {
   id: string;
   role: "assistant" | "user";
@@ -66,6 +45,7 @@ type ChatMessage = {
   createdAt: number;
 };
 type Progress = { id: number; label: string; state: "active" | "done" | "error" };
+type ImportSetup = { file: File; businessContext?: string };
 
 function pendingFrom(result: CommandResult): PendingAction | null {
   const step = result.results?.findLast((item) => item.result.status === "confirmation_required");
@@ -126,8 +106,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
       role: "assistant",
       text:
         "Что сделать в CRM? Для изменений я покажу точный preview. Можно приложить CSV или Excel (.xlsx) со " +
-        "списком клиентов (значок скрепки) — после этого я спрошу про ваш бизнес и по описанию настрою " +
-        "воронку, этапы и импортирую клиентов.",
+        "списком клиентов (значок скрепки). Перед импортом я уточню основной промпт и безопасный график касаний.",
       createdAt: Date.now(),
     },
   ]);
@@ -135,10 +114,11 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [conversationId, setConversationId] = useState<string>();
   const [busy, setBusy] = useState(false);
-  //  Attached but not yet sent: the file waits here until the operator answers
-  //  the "tell me about your business" follow-up, so the import always carries
-  //  real context instead of running on an empty business_context.
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [importSetup, setImportSetup] = useState<ImportSetup | null>(null);
+  const [sendFrom, setSendFrom] = useState("09:00");
+  const [sendTo, setSendTo] = useState("20:00");
+  const [intervalMin, setIntervalMin] = useState(8);
+  const [intervalMax, setIntervalMax] = useState(13);
   const formRef = useRef<HTMLFormElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const conversationEndRef = useRef<HTMLDivElement>(null);
@@ -187,18 +167,37 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
     const message = String(new FormData(event.currentTarget).get("message") ?? "").trim();
     if (!message || busy) return;
     event.currentTarget.reset();
-    if (pendingFile) {
-      const file = pendingFile;
-      setPendingFile(null);
-      await runImport(file, message);
-      return;
-    }
-    setBusy(true);
-    setProgress([]);
     setMessages((current) => [
       ...current,
       { id: crypto.randomUUID(), role: "user", text: message, createdAt: Date.now() },
     ]);
+    if (importSetup) {
+      if (!importSetup.businessContext) {
+        setImportSetup({ ...importSetup, businessContext: message });
+        setMessages((current) => [
+          ...current,
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: "Настройте график первых касаний в карточке ниже. Рекомендую отправку с 09:00 до 20:00 и случайный интервал от 8 до 13 минут.",
+            createdAt: Date.now(),
+          },
+        ]);
+        return;
+      }
+      setMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: "Для продолжения используйте кнопку «Сохранить и импортировать» в карточке графика.",
+          createdAt: Date.now(),
+        },
+      ]);
+      return;
+    }
+    setBusy(true);
+    setProgress([]);
     try {
       const result = await api<CommandResult>("/ai/commands", {
         method: "POST",
@@ -247,50 +246,113 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
     }
   }
 
+  async function saveImportSchedule() {
+    if (!importSetup?.businessContext || busy) return;
+    const [startHour, startMinute] = sendFrom.split(":").map(Number);
+    const [endHour, endMinute] = sendTo.split(":").map(Number);
+    if (
+      !Number.isInteger(startHour) || !Number.isInteger(endHour) || startMinute !== 0 || endMinute !== 0 ||
+      startHour < 0 || startHour > 23 || endHour < 0 || endHour > 23 || startHour === endHour ||
+      intervalMin < 1 || intervalMax < intervalMin
+    ) {
+      setMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: "Выберите разные часы начала и окончания (с точностью до часа) и корректный диапазон интервала.",
+          createdAt: Date.now(),
+        },
+      ]);
+      return;
+    }
+    setBusy(true);
+    try {
+      const organization = await api<{ autopilot: Record<string, unknown> }>("/organizations/current");
+      await api("/organizations/current/autopilot", {
+        method: "PUT",
+        body: JSON.stringify({
+          ...organization.autopilot,
+          business_context: importSetup.businessContext,
+          active_hours: [startHour, endHour],
+          send_pause_min_minutes: intervalMin,
+          send_pause_max_minutes: intervalMax,
+        }),
+      });
+      const file = importSetup.file;
+      setImportSetup(null);
+      await runImport(file, false);
+    } catch (reason) {
+      const text = reason instanceof Error ? reason.message : "Не удалось сохранить настройки импорта.";
+      setMessages((current) => [
+        ...current,
+        { id: crypto.randomUUID(), role: "assistant", text, createdAt: Date.now() },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file || busy) return;
-    setPendingFile(file);
+    setImportSetup({ file });
+    setSendFrom("09:00");
+    setSendTo("20:00");
+    setIntervalMin(8);
+    setIntervalMax(13);
     setMessages((current) => [
       ...current,
       { id: crypto.randomUUID(), role: "user", text: `📎 ${file.name}`, createdAt: Date.now() },
       {
         id: crypto.randomUUID(),
         role: "assistant",
-        text:
-          "Расскажите про ваш бизнес и цель — чем занимаетесь, откуда приходят клиенты, что для вас " +
-          "значит «сделка закрыта». По этому описанию я настрою этапы воронки и импортирую клиентов " +
-          "из файла.",
+        text: "Опишите ваш бизнес и что CRM должна продавать. Этот текст будет сохранён как «Основной промпт» в общих настройках и использован во всех сообщениях ИИ.",
         createdAt: Date.now(),
       },
     ]);
-    const input = formRef.current?.elements.namedItem("message");
-    if (input instanceof HTMLInputElement) input.focus();
   }
 
-  async function runImport(file: File, businessContext: string) {
-    setBusy(true);
-    setMessages((current) => [
-      ...current,
-      { id: crypto.randomUUID(), role: "user", text: businessContext, createdAt: Date.now() },
-    ]);
+  async function runImport(file: File, manageBusy = true) {
+    if (manageBusy) setBusy(true);
     try {
       const csv_base64 = await fileToBase64(file);
       const response = await api<ImportPreviewResponse>("/csv-import/preview", {
         method: "POST",
-        body: JSON.stringify({ csv_base64, filename: file.name, business_context: businessContext }),
+        body: JSON.stringify({ csv_base64, filename: file.name }),
       });
+      if (!response.counts.to_import) {
+        setMessages((current) => [
+          ...current,
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: `Новых клиентов для импорта нет (дубликатов: ${response.counts.duplicates_in_crm ?? 0}, пропущено строк: ${response.counts.invalid ?? 0}).`,
+            createdAt: Date.now(),
+          },
+        ]);
+        return;
+      }
+      const result = await api<{ counts: Record<string, number> }>(
+        `/csv-import/${response.pending_action_id}/apply`,
+        {
+          method: "POST",
+          body: JSON.stringify({ expected_version: response.expected_version }),
+        },
+      );
       setMessages((current) => [
         ...current,
         {
           id: crypto.randomUUID(),
           role: "assistant",
-          text: describeImportPlan(response),
+          text:
+            `Импорт завершён: добавлено клиентов — ${result.counts.contacts_created ?? 0}, ` +
+            `лидов — ${result.counts.leads_created ?? 0}. ` +
+            `Дубликатов в CRM: ${response.counts.duplicates_in_crm ?? 0}, пропущено строк: ${response.counts.invalid ?? 0}.`,
           createdAt: Date.now(),
         },
       ]);
-      if (response.counts.to_import > 0) setPending(importPending(response));
     } catch (reason) {
       const text = reason instanceof Error ? reason.message : "Не удалось разобрать файл.";
       setMessages((current) => [
@@ -298,7 +360,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
         { id: crypto.randomUUID(), role: "assistant", text, createdAt: Date.now() },
       ]);
     } finally {
-      setBusy(false);
+      if (manageBusy) setBusy(false);
     }
   }
 
@@ -338,6 +400,126 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
               </span>
             </div>
           ))}
+          {importSetup?.businessContext && (
+            <section className="rounded-2xl border border-line bg-subtle p-4 shadow-panel">
+              <h3 className="text-sm font-bold text-heading">Настройте график первых касаний</h3>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                Каждому клиенту CRM назначит свой случайный интервал от {intervalMin} до {intervalMax} минут.
+                Если рабочее окно закончится, очередь продолжится завтра с указанного времени.
+              </p>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <div>
+                  <p className="mb-2 text-xs font-semibold text-fg">Время отправки</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="relative block">
+                      <span className="mb-1 block text-[11px] text-muted">С</span>
+                      <input
+                        type="time"
+                        step={3600}
+                        value={sendFrom}
+                        onChange={(event) => setSendFrom(event.target.value)}
+                        className="w-full rounded-xl border border-line bg-panel px-3 py-2 text-sm text-fg outline-none focus:border-line-strong"
+                      />
+                      <Clock3 className="pointer-events-none absolute bottom-2.5 right-2.5 text-muted" size={15} />
+                    </label>
+                    <label className="relative block">
+                      <span className="mb-1 block text-[11px] text-muted">До</span>
+                      <input
+                        type="time"
+                        step={3600}
+                        value={sendTo}
+                        onChange={(event) => setSendTo(event.target.value)}
+                        className="w-full rounded-xl border border-line bg-panel px-3 py-2 text-sm text-fg outline-none focus:border-line-strong"
+                      />
+                      <Clock3 className="pointer-events-none absolute bottom-2.5 right-2.5 text-muted" size={15} />
+                    </label>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="mb-2 text-xs font-semibold text-fg">Интервал между касаниями</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] text-muted">От</span>
+                      <span className="flex items-center rounded-xl border border-line bg-panel">
+                        <button
+                          type="button"
+                          aria-label="Уменьшить минимальный интервал"
+                          onClick={() => setIntervalMin((value) => Math.max(1, Math.min(intervalMax, value - 1)))}
+                          className="grid h-9 w-8 place-items-center text-muted hover:text-fg"
+                        >
+                          <Minus size={14} />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={intervalMax}
+                          value={intervalMin}
+                          onChange={(event) => {
+                            const value = Number(event.target.value);
+                            setIntervalMin(Math.max(1, Math.min(intervalMax, Number.isFinite(value) ? value : 1)));
+                          }}
+                          className="min-w-0 flex-1 bg-transparent text-center text-sm text-fg outline-none"
+                        />
+                        <span className="text-[11px] text-muted">мин</span>
+                        <button
+                          type="button"
+                          aria-label="Увеличить минимальный интервал"
+                          onClick={() => setIntervalMin((value) => Math.min(intervalMax, value + 1))}
+                          className="grid h-9 w-8 place-items-center text-muted hover:text-fg"
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </span>
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] text-muted">До</span>
+                      <span className="flex items-center rounded-xl border border-line bg-panel">
+                        <button
+                          type="button"
+                          aria-label="Уменьшить максимальный интервал"
+                          onClick={() => setIntervalMax((value) => Math.max(intervalMin, value - 1))}
+                          className="grid h-9 w-8 place-items-center text-muted hover:text-fg"
+                        >
+                          <Minus size={14} />
+                        </button>
+                        <input
+                          type="number"
+                          min={intervalMin}
+                          max={120}
+                          value={intervalMax}
+                          onChange={(event) => {
+                            const value = Number(event.target.value);
+                            setIntervalMax(Math.max(intervalMin, Math.min(120, Number.isFinite(value) ? value : intervalMin)));
+                          }}
+                          className="min-w-0 flex-1 bg-transparent text-center text-sm text-fg outline-none"
+                        />
+                        <span className="text-[11px] text-muted">мин</span>
+                        <button
+                          type="button"
+                          aria-label="Увеличить максимальный интервал"
+                          onClick={() => setIntervalMax((value) => Math.min(120, value + 1))}
+                          className="grid h-9 w-8 place-items-center text-muted hover:text-fg"
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void saveImportSchedule()}
+                className="mt-4 w-full rounded-xl bg-[#287df6] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#166eea] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {busy ? "Сохраняю и импортирую…" : "Сохранить и импортировать"}
+              </button>
+            </section>
+          )}
         </div>
         {progress.length > 0 && (
           <div className="mt-4 rounded-xl border border-line bg-subtle p-3">
@@ -379,22 +561,6 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
         )}
         <div ref={conversationEndRef} />
       </div>
-      {pendingFile && (
-        <div className="flex items-center gap-2 border-t border-line bg-subtle px-4 py-2 text-[12px] text-fg">
-          <FileSpreadsheet size={14} className="shrink-0 text-muted" />
-          <span className="min-w-0 flex-1 truncate">
-            {pendingFile.name} — опишите бизнес ниже, чтобы продолжить импорт
-          </span>
-          <button
-            type="button"
-            aria-label="Отменить прикреплённый файл"
-            onClick={() => setPendingFile(null)}
-            className="shrink-0 rounded-lg p-1 text-muted hover:bg-hovered hover:text-fg"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
       <form ref={formRef} onSubmit={submit} className="flex gap-2 border-t border-line p-3">
         <input
           ref={fileInputRef}
@@ -407,7 +573,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
           type="button"
           aria-label="Импортировать клиентов из CSV или Excel"
           title="Импортировать клиентов из CSV или Excel"
-          disabled={busy}
+          disabled={busy || Boolean(importSetup)}
           onClick={() => fileInputRef.current?.click()}
           className="rounded-xl border border-line px-3 text-muted transition-colors hover:bg-hovered hover:text-fg"
         >
@@ -416,9 +582,9 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
         <input
           name="message"
           defaultValue={initialDraft}
-          disabled={busy}
+          disabled={busy || Boolean(importSetup?.businessContext)}
           className="min-w-0 flex-1 rounded-xl border border-line bg-subtle px-3 py-2 text-[13px] text-fg outline-none placeholder:text-muted focus:border-line-strong"
-          placeholder={pendingFile ? "Расскажите про ваш бизнес и цель…" : "Команда для CRM…"}
+          placeholder={importSetup ? (importSetup.businessContext ? "Сохраните график выше" : "Опишите бизнес и продукт…") : "Команда для CRM…"}
           autoComplete="off"
         />
         <button

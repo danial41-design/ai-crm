@@ -7,11 +7,12 @@ look as though its promised date was silently moved.
 
 from __future__ import annotations
 
+import random
 from datetime import datetime, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import and_, or_, select
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -40,12 +41,24 @@ COMPLETED = "COMPLETED"
 NEEDS_DATE = "NEEDS_DATE"
 NEEDS_PLAN = "NEEDS_PLAN"
 
+# A first delivery attempt happens immediately.  If WAHA or the network is
+# briefly unavailable, waiting two hours before the very first retry makes a
+# newly imported lead look like it was deliberately scheduled later.  Keep a
+# short, bounded retry ladder instead: 5 minutes, 15 minutes, then six attempts
+# every 30 minutes. A lead that still cannot be reached is handed to a manager
+# and never blocks the independently scheduled slots of other imported leads.
+RETRY_DELAYS_MINUTES = (5, 15, 30, 30, 30, 30, 30, 30)
+MAX_DELIVERY_FAILURES = len(RETRY_DELAYS_MINUTES)
+
 
 def progressive_plan(settings: AutopilotOrgSettings) -> dict:
     return {
-        "mode": "progressive", "intervals_days": list(settings.progressive_intervals_days),
-        "completed": 0, "final_wait_days": settings.progressive_final_wait_days,
-        "delete_after": settings.delete_after_progressive, "awaiting_delete": False,
+        "mode": "progressive",
+        "intervals_days": list(settings.progressive_intervals_days),
+        "completed": 0,
+        "final_wait_days": settings.progressive_final_wait_days,
+        "delete_after": settings.delete_after_progressive,
+        "awaiting_delete": False,
     }
 
 
@@ -69,6 +82,67 @@ async def apply_working_hours(session: AsyncSession, state: LeadAutopilotState) 
         if opening <= local:
             opening += timedelta(days=1)
         state.next_attempt_at = as_utc(opening)
+
+
+def next_initiative_slot(
+    when: datetime,
+    *,
+    active_hours: tuple[int, int] | None,
+    timezone_name: str,
+) -> datetime:
+    """Return ``when`` or the next opening of the owner's send window."""
+    candidate = as_utc(when)
+    if active_hours is None:
+        return candidate
+    try:
+        local = candidate.astimezone(ZoneInfo(timezone_name))
+    except ZoneInfoNotFoundError:
+        return candidate
+    start, end = active_hours
+    inside = start <= local.hour < end if start < end else local.hour >= start or local.hour < end
+    if inside:
+        return candidate
+    opening = local.replace(hour=start, minute=0, second=0, microsecond=0)
+    if opening <= local:
+        opening += timedelta(days=1)
+    return as_utc(opening)
+
+
+async def schedule_import_queue(
+    session: AsyncSession,
+    entries: list[tuple[Lead, PipelineStage]],
+    *,
+    settings: AutopilotOrgSettings,
+    timezone_name: str,
+    now: datetime | None = None,
+) -> None:
+    """Assign every newly imported lead a visible, independently due slot."""
+    slot = next_initiative_slot(
+        now or utcnow(), active_hours=settings.active_hours, timezone_name=timezone_name
+    )
+    for lead, stage in entries:
+        state = await ensure_state(session, lead, stage, now=slot)
+        if state.first_touch_at is None and state.touch_status == PLANNED:
+            interval_minutes = random.randint(
+                settings.send_pause_min_minutes, settings.send_pause_max_minutes
+            )
+            state.scheduled_for = slot
+            state.next_attempt_at = slot
+            state.schedule_source = "IMPORT_QUEUE"
+            record_event(
+                session,
+                state,
+                "import_queued",
+                reason=(
+                    "Импорт: первое касание назначено в общей очереди; "
+                    f"следующий слот через случайные {interval_minutes} мин."
+                ),
+            )
+            slot = next_initiative_slot(
+                slot + timedelta(minutes=interval_minutes),
+                active_hours=settings.active_hours,
+                timezone_name=timezone_name,
+            )
 
 
 def finish_plan(state: LeadAutopilotState, reason: str) -> None:
@@ -140,22 +214,23 @@ async def apply_scenario_plan(
         return state
     if action in {"after_delay", "client_time"}:
         state.followup_plan = {
-            **state.followup_plan, "after_wait_action": after_wait_action,
-            "continuation": progressive_plan(settings) if after_wait_action == "progressive" else None,
+            **state.followup_plan,
+            "after_wait_action": after_wait_action,
+            "continuation": progressive_plan(settings)
+            if after_wait_action == "progressive"
+            else None,
         }
     state.last_touch_error = None
     state.scheduled_for = when
     state.next_attempt_at = when
     state.touch_status = PLANNED
-    if (
-        lead.ai_paused
-        or not config.touch.enabled
-        or lead.status != "OPEN"
-        or stage.type != "OPEN"
-    ):
+    if lead.ai_paused or not config.touch.enabled or lead.status != "OPEN" or stage.type != "OPEN":
         state.next_attempt_at = None
         state.touch_status = PAUSED
-        state.followup_plan = {**state.followup_plan, "pause_scope": "lead" if lead.ai_paused else "stage"}
+        state.followup_plan = {
+            **state.followup_plan,
+            "pause_scope": "lead" if lead.ai_paused else "stage",
+        }
     elif action in {"stage_interval", "transition"} and config.touch.max_touches == 0:
         state.scheduled_for = None
         state.next_attempt_at = None
@@ -196,7 +271,12 @@ async def finalize_exhausted_lead(
         state.touch_status = ARCHIVE_PENDING
         state.followup_plan = {**plan, "awaiting_delete": False, "delete_after": False}
         plan = state.followup_plan
-        record_event(session, state, "archive_planned", reason="Удаление отключено; лид будет сохранён в архиве")
+        record_event(
+            session,
+            state,
+            "archive_planned",
+            reason="Удаление отключено; лид будет сохранён в архиве",
+        )
     if (
         lead.ai_paused
         or lead.status != "OPEN"
@@ -229,7 +309,11 @@ async def finalize_exhausted_lead(
         await schedule_after_inbound(session, lead, stage, latest_reply)
         await session.commit()
         return None
-    delete = state.touch_status == DELETE_PENDING and plan.get("delete_after") and org_settings.delete_after_progressive
+    delete = (
+        state.touch_status == DELETE_PENDING
+        and plan.get("delete_after")
+        and org_settings.delete_after_progressive
+    )
     session.add(
         AuditLog(
             organization_id=organization_id,
@@ -255,13 +339,18 @@ async def finalize_exhausted_lead(
         state.touch_status = ARCHIVED
         state.scheduled_for = None
         state.next_attempt_at = None
-        state.followup_plan = {**plan, "reason": "Нет ответа — цепочка завершена, история сохранена"}
+        state.followup_plan = {
+            **plan,
+            "reason": "Нет ответа — цепочка завершена, история сохранена",
+        }
         record_event(session, state, "archived", reason=state.followup_plan["reason"])
     await session.commit()
     return "deleted" if delete else "archived"
 
 
-async def delete_exhausted_lead(session: AsyncSession, organization_id: UUID, lead_id: UUID, *, now: datetime | None = None) -> bool:
+async def delete_exhausted_lead(
+    session: AsyncSession, organization_id: UUID, lead_id: UUID, *, now: datetime | None = None
+) -> bool:
     return await finalize_exhausted_lead(session, organization_id, lead_id, now=now) == "deleted"
 
 
@@ -358,13 +447,21 @@ async def ensure_state(
             state.first_touch_at = as_utc(outbound)
             state.last_touch_at = as_utc(outbound)
 
-    if state.scheduled_for is None and state.touch_status in {PLANNED, RETRY}:
+    if state.scheduled_for is None and state.touch_status in {
+        PLANNED,
+        RETRY,
+        ARCHIVE_PENDING,
+        DELETE_PENDING,
+    }:
         plan = state.followup_plan or {}
         if plan.get("mode") in {"client_time", "after_delay", "progressive"}:
             # A lost explicit date must never become an immediate first contact.
             state.touch_status = NEEDS_PLAN
             state.next_attempt_at = None
-            state.followup_plan = {**plan, "reason": "Потеряна дата плана; назначьте следующее касание"}
+            state.followup_plan = {
+                **plan,
+                "reason": "Потеряна дата плана; назначьте следующее касание",
+            }
             record_event(session, state, "plan_missing", reason=state.followup_plan["reason"])
             return state
         if state.first_touch_at is None:
@@ -378,20 +475,42 @@ async def ensure_state(
         state.next_attempt_at = state.scheduled_for
         state.touch_status = PAUSED if lead.ai_paused else PLANNED
         record_event(session, state, "planned", reason="Первичное расписание этапа")
-    if state.touch_status in {PLANNED, RETRY} and state.next_attempt_at is None:
+    if (
+        state.touch_status in {PLANNED, RETRY, ARCHIVE_PENDING, DELETE_PENDING}
+        and state.next_attempt_at is None
+    ):
         state.next_attempt_at = state.scheduled_for
-        record_event(session, state, "plan_repaired", reason="Восстановлена дата попытки из сохранённого плана")
-    inactive = lead.ai_paused or not config.touch.enabled or lead.status != "OPEN" or stage.type != "OPEN"
+        record_event(
+            session,
+            state,
+            "plan_repaired",
+            reason="Восстановлена дата попытки из сохранённого плана",
+        )
+    inactive = (
+        lead.ai_paused or not config.touch.enabled or lead.status != "OPEN" or stage.type != "OPEN"
+    )
     if inactive and state.touch_status in {PLANNED, RETRY, DELETE_PENDING, ARCHIVE_PENDING}:
-        state.followup_plan = {**(state.followup_plan or {}), "pause_scope": "lead" if lead.ai_paused else "stage", "resume_status": state.touch_status}
+        state.followup_plan = {
+            **(state.followup_plan or {}),
+            "pause_scope": "lead" if lead.ai_paused else "stage",
+            "resume_status": state.touch_status,
+        }
         state.touch_status = PAUSED
         state.next_attempt_at = None
-    elif not inactive and state.touch_status == PAUSED and (state.followup_plan or {}).get("pause_scope") == "stage":
+    elif (
+        not inactive
+        and state.touch_status == PAUSED
+        and (state.followup_plan or {}).get("pause_scope") == "stage"
+    ):
         plan = dict(state.followup_plan)
         state.touch_status = plan.pop("resume_status", PLANNED)
         plan.pop("pause_scope", None)
         state.followup_plan = plan
-        state.scheduled_for = state.scheduled_for or (as_utc(current) if state.first_touch_at is None else _plan_time(config, state.last_touch_at or current))
+        state.scheduled_for = state.scheduled_for or (
+            as_utc(current)
+            if state.first_touch_at is None
+            else _plan_time(config, state.last_touch_at or current)
+        )
         state.next_attempt_at = max(as_utc(current), as_utc(state.scheduled_for))
         record_event(session, state, "resumed", reason="Плановые касания включены на этапе")
     await apply_working_hours(session, state)
@@ -439,7 +558,11 @@ async def schedule_after_success(
         state.followup_plan = plan
         state.next_attempt_at = state.scheduled_for
         if lead.ai_paused or not config.touch.enabled:
-            state.followup_plan = {**plan, "pause_scope": "lead" if lead.ai_paused else "stage", "resume_status": state.touch_status}
+            state.followup_plan = {
+                **plan,
+                "pause_scope": "lead" if lead.ai_paused else "stage",
+                "resume_status": state.touch_status,
+            }
             state.next_attempt_at = None
             state.touch_status = PAUSED
         await apply_working_hours(session, state)
@@ -452,11 +575,7 @@ async def schedule_after_success(
     elif not is_first:
         state.touches_sent += 1
         state.touch_sequence_step += 1
-    if (
-        lead.ai_paused
-        or not config.touch.enabled
-        or state.touches_sent >= config.touch.max_touches
-    ):
+    if lead.ai_paused or not config.touch.enabled or state.touches_sent >= config.touch.max_touches:
         state.next_attempt_at = None
         state.scheduled_for = None
         if lead.ai_paused or not config.touch.enabled:
@@ -512,12 +631,29 @@ async def postpone_for_capacity(session: AsyncSession, state: LeadAutopilotState
 async def record_failure(session: AsyncSession, state: LeadAutopilotState, reason: str) -> None:
     state.retry_count += 1
     state.last_touch_error = reason[:1000]
-    state.next_attempt_at = utcnow() + timedelta(minutes=min(60 * (2**state.retry_count), 24 * 60))
-    state.touch_status = RETRY
-    if state.retry_count >= 3:
+    if state.retry_count >= MAX_DELIVERY_FAILURES:
         state.attention_required = True
-        state.attention_reason = "Не удалось отправить касание после 3 попыток"
-    record_event(session, state, "failed", reason=reason)
+        state.attention_reason = (
+            f"Не удалось отправить касание после {MAX_DELIVERY_FAILURES} попыток"
+        )
+        state.touch_status = PAUSED
+        state.next_attempt_at = None
+        state.followup_plan = {
+            **(state.followup_plan or {}),
+            "pause_scope": "delivery_failure",
+            "reason": state.attention_reason,
+        }
+        record_event(session, state, "failed", reason=f"{state.attention_reason}: {reason}")
+        return
+    delay_minutes = RETRY_DELAYS_MINUTES[state.retry_count - 1]
+    state.next_attempt_at = utcnow() + timedelta(minutes=delay_minutes)
+    state.touch_status = RETRY
+    record_event(
+        session,
+        state,
+        "failed",
+        reason=f"Отправка не удалась; повтор через {delay_minutes} мин.: {reason}",
+    )
     await apply_working_hours(session, state)
 
 
@@ -526,7 +662,11 @@ async def set_paused(
 ) -> LeadAutopilotState:
     state = await ensure_state(session, lead, stage)
     if paused:
-        state.followup_plan = {**(state.followup_plan or {}), "resume_status": state.touch_status, "pause_scope": "lead"}
+        state.followup_plan = {
+            **(state.followup_plan or {}),
+            "resume_status": (state.followup_plan or {}).get("resume_status", state.touch_status),
+            "pause_scope": "lead",
+        }
         state.touch_status = PAUSED
         state.next_attempt_at = None
         record_event(session, state, "paused", reason="AI выключен пользователем")
@@ -570,20 +710,79 @@ async def schedule_manual(
     return state
 
 
-async def cancel_if_new_inbound(session: AsyncSession, lead: Lead, stage: PipelineStage, state: LeadAutopilotState) -> bool:
+async def cancel_if_new_inbound(
+    session: AsyncSession, lead: Lead, stage: PipelineStage, state: LeadAutopilotState
+) -> bool:
     since = state.last_incoming_at or state.last_touch_at or lead.created_at
     latest = await session.scalar(
-        select(Message.occurred_at).where(
-            Message.organization_id == lead.organization_id, Message.direction == "IN",
-            or_(Message.lead_id == lead.id, and_(Message.lead_id.is_(None), Message.contact_id == lead.contact_id)),
+        select(Message.occurred_at)
+        .where(
+            Message.organization_id == lead.organization_id,
+            Message.direction == "IN",
+            or_(
+                Message.lead_id == lead.id,
+                and_(Message.lead_id.is_(None), Message.contact_id == lead.contact_id),
+            ),
             Message.occurred_at > since,
-        ).order_by(Message.occurred_at.desc()).limit(1)
+        )
+        .order_by(Message.occurred_at.desc())
+        .limit(1)
     )
     if latest is None:
         return False
     await schedule_after_inbound(session, lead, stage, latest)
     await session.commit()
     return True
+
+
+def describe_state(state: LeadAutopilotState, lead: Lead, stage: PipelineStage) -> dict:
+    plan = state.followup_plan or {}
+    config = read_stage_config(stage.settings)
+    reason = plan.get("reason") or {
+        CANCELLED: "Сценарий: не писать первым",
+        SENT: "Цепочка завершена — дальнейшие касания не запланированы",
+        COMPLETED: "Нет ответа — достигнут лимит напоминаний",
+        NEEDS_DATE: "Нужно уточнить дату следующего сообщения",
+        NEEDS_PLAN: "Нужно назначить следующее действие",
+        ARCHIVED: "Архив: нет ответа, история сохранена",
+        ARCHIVE_PENDING: "Ждём последний ответ, затем сохраним лид в архиве",
+        DELETE_PENDING: "Ждём последний ответ, затем удаление по настройке организации",
+        WAITING_REVIEW: "Сообщение ожидает подтверждения",
+    }.get(state.touch_status)
+    if lead.ai_paused:
+        reason = "ИИ выключен в карточке клиента"
+    elif not config.touch.enabled:
+        reason = "Плановые касания выключены на этапе"
+    elif lead.status != "OPEN" or stage.type != "OPEN":
+        reason = "Сделка закрыта; плановые касания остановлены"
+    elif state.touch_status == PAUSED:
+        reason = "Плановые касания на паузе"
+    following = None
+    if plan.get("mode") == "progressive":
+        intervals = plan.get("intervals_days", [])
+        index = int(plan.get("completed", 0)) + 1
+        following = intervals[index] if index < len(intervals) else None
+    elif plan.get("after_wait_action") == "progressive":
+        intervals = (plan.get("continuation") or {}).get("intervals_days", [])
+        following = intervals[1] if len(intervals) > 1 else None
+    elif state.touches_sent + 1 < config.touch.max_touches or plan.get("mode") in {
+        "after_delay",
+        "client_time",
+    }:
+        following = interval_for(config, state.touch_sequence_step + 1).total_seconds() / 86400
+    return {
+        "schedule_reason": reason,
+        "waiting_for_reply": bool(
+            state.first_touch_at
+            and state.next_attempt_at
+            and state.touch_status in {PLANNED, RETRY, ARCHIVE_PENDING, DELETE_PENDING}
+        ),
+        "next_after_send_days": following,
+        "reminders_sent": state.touches_sent,
+        "reminder_limit": len(plan["intervals_days"])
+        if plan.get("mode") == "progressive"
+        else config.touch.max_touches,
+    }
 
 
 async def clear_attention(

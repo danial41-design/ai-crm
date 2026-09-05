@@ -14,6 +14,7 @@ type AutopilotSettings = FollowupDefaults & {
   send_pause_min_minutes: number;
   send_pause_max_minutes: number;
   drafts_only: boolean;
+  reply_after_inbound_seconds: number;
 };
 
 type Organization = {
@@ -29,17 +30,88 @@ type Organization = {
 
 type Me = { roles: string[]; permissions: string[] };
 
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4 border-b border-line py-2.5 last:border-0">
-      <span className="text-[12px] text-muted">{label}</span>
-      <span className="truncate text-[13px] font-semibold text-heading">{value}</span>
-    </div>
-  );
-}
-
 const numberInput =
   "w-16 rounded-lg border border-line bg-subtle px-2 py-1 text-[13px] text-fg outline-none focus:border-line-strong";
+
+function OrganizationPanel({
+  initial,
+  canEdit,
+  onSaved,
+}: {
+  initial: Organization;
+  canEdit: boolean;
+  onSaved: (organization: Organization) => void;
+}) {
+  const [values, setValues] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const fields: Array<{ key: keyof Pick<Organization, "name" | "country" | "city" | "timezone" | "currency" | "business_type">; label: string; hint?: string }> = [
+    { key: "name", label: "Название" },
+    { key: "country", label: "Страна", hint: "Например: KZ" },
+    { key: "city", label: "Город" },
+    { key: "timezone", label: "Часовой пояс", hint: "Например: Asia/Almaty" },
+    { key: "currency", label: "Валюта", hint: "Например: KZT" },
+    { key: "business_type", label: "Тип бизнеса" },
+  ];
+
+  async function save() {
+    setBusy(true);
+    setError("");
+    setSaved(false);
+    try {
+      const result = await api<Organization>("/organizations/current", {
+        method: "PUT",
+        body: JSON.stringify({
+          name: values.name,
+          country: values.country.toUpperCase(),
+          city: values.city,
+          timezone: values.timezone,
+          currency: values.currency.toUpperCase(),
+          business_type: values.business_type,
+        }),
+      });
+      setValues(result);
+      onSaved(result);
+      setSaved(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось сохранить данные компании.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Panel className="p-5">
+      <h2 className="text-[15px] font-bold text-heading">Компания</h2>
+      <p className="mt-1 text-[12px] text-muted">
+        {canEdit ? "Данные компании используются в настройках и сообщениях ИИ." : "Только владелец компании может менять эти данные."}
+      </p>
+      <div className="mt-3 space-y-3">
+        {fields.map(({ key, label, hint }) => (
+          <label key={key} className="block">
+            <span className="text-[12px] text-muted">{label}</span>
+            <input
+              value={values[key]}
+              disabled={!canEdit || busy}
+              placeholder={hint}
+              onChange={(event) => setValues((current) => ({ ...current, [key]: event.target.value }))}
+              className="mt-1 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong disabled:cursor-not-allowed disabled:opacity-70"
+            />
+          </label>
+        ))}
+      </div>
+      {error && <p className="mt-3 text-[12px] text-danger">{error}</p>}
+      {saved && !error && <p className="mt-3 text-[12px] text-accent">Сохранено.</p>}
+      {canEdit && (
+        <button type="button" onClick={() => void save()} disabled={busy} className="mt-4 inline-flex items-center gap-2 rounded-xl bg-solid px-4 py-2 text-[13px] font-bold text-solid-fg transition-colors hover:bg-solid-hover disabled:opacity-60">
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}
+          Сохранить данные компании
+        </button>
+      )}
+    </Panel>
+  );
+}
 
 function AutopilotPanel({
   initial,
@@ -134,6 +206,32 @@ function AutopilotPanel({
             className="mt-2 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong"
           />
         </div>
+
+        <section className="rounded-xl border border-line p-4">
+          <label className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-fg">
+            После сообщения клиента подождать
+            <input
+              type="number"
+              min={0}
+              max={120}
+              value={settings.reply_after_inbound_seconds}
+              disabled={!canEdit}
+              onChange={(event) =>
+                setSettings((current) => ({
+                  ...current,
+                  reply_after_inbound_seconds: Number(event.target.value),
+                }))
+              }
+              className={numberInput}
+            />
+            секунд перед ответом ИИ
+          </label>
+          <p className="mt-2 text-[12px] text-muted">
+            Если клиент отправляет несколько коротких сообщений подряд, отсчёт начинается
+            заново после каждого. ИИ ответит один раз, когда клиент перестанет дописывать,
+            и увидит всю цепочку сообщений. «0» — отвечать сразу.
+          </p>
+        </section>
 
         <label className="flex items-center gap-2 text-[13px] font-semibold text-fg">
           <input
@@ -232,7 +330,7 @@ function AutopilotPanel({
               onChange={(event) => setSettings((s) => ({ ...s, followup_delay_minutes: Number(event.target.value) }))}
               className={numberInput} /> мин.
           </label>
-          <p className="text-[12px] text-muted">Одно касание через X минут без ответа клиента. После него — интервалы и лимит этапа.</p>
+          <p className="text-[12px] text-muted">Ждём ответ X минут. Дальнейшие повторы выбираются в сценарии: по интервалу этапа или прогрессивно.</p>
           <label className="block text-[13px] font-semibold">Прогрессивные интервалы, дни
             <input value={progressiveText} disabled={!canEdit}
               onChange={(event) => setProgressiveText(event.target.value)}
@@ -246,9 +344,9 @@ function AutopilotPanel({
           <label className="flex items-center gap-2 text-[13px]">
             <input type="checkbox" checked={settings.delete_after_progressive} disabled={!canEdit}
               onChange={(event) => setSettings((s) => ({ ...s, delete_after_progressive: event.target.checked }))} />
-            Удалить лид после завершения прогрессивной цепочки, если он не ответил
+            Удалять вместо архива после прогрессивной цепочки (необратимо)
           </label>
-          {settings.delete_after_progressive && <div className="space-y-2 rounded-lg border border-warn-border bg-warn-soft p-3">
+          <div className="space-y-2 rounded-lg border border-line bg-subtle p-3">
             <label className="flex flex-wrap items-center gap-2 text-[13px]">
               После последнего касания ждать ответ ещё
               <input type="number" min={1} max={99} disabled={!canEdit}
@@ -256,8 +354,8 @@ function AutopilotPanel({
                 onChange={(event) => setSettings((s) => ({ ...s, progressive_final_wait_days: Number(event.target.value) }))}
                 className={numberInput} /> дней
             </label>
-            <p className="text-[12px] text-warn">Удаление уберёт лид из клиентов. Контакт и запись в журнале останутся. Это правило применяется только к сценарию «Касаться прогрессивно»; отключение галочки запрещает также уже запланированные удаления.</p>
-          </div>}
+            <p className="text-[12px] text-muted">По умолчанию после ожидания лид сохраняется в фильтре «Архив» вместе с историей. Ответ клиента или назначение нового касания возвращает его в работу. Если включить удаление, карточка будет удалена; отключение галочки переводит запланированные удаления в архивирование.</p>
+          </div>
         </section>
 
         <label className="flex items-center gap-2 text-[13px] font-semibold text-fg">
@@ -336,23 +434,13 @@ export function GeneralSettings() {
   }
 
   const canEditOrg = me?.permissions.includes("*") || me?.permissions.includes("organization.update");
+  const canEditCompany = Boolean(canEditOrg && me?.roles.includes("OWNER"));
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <Panel className="p-5">
-        <h2 className="text-[15px] font-bold text-heading">Компания</h2>
-        <div className="mt-3">
-          {organization && (
-            <>
-              <Row label="Название" value={organization.name} />
-              <Row label="Город" value={`${organization.city}, ${organization.country}`} />
-              <Row label="Часовой пояс" value={organization.timezone} />
-              <Row label="Валюта" value={organization.currency} />
-              <Row label="Тип бизнеса" value={organization.business_type} />
-            </>
-          )}
-        </div>
-      </Panel>
+      {organization && (
+        <OrganizationPanel initial={organization} canEdit={canEditCompany} onSaved={setOrganization} />
+      )}
 
       <Panel className="flex flex-col justify-between p-5">
         <div>

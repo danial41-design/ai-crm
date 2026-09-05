@@ -1,6 +1,6 @@
 "use client";
 
-import { Loader2, MessageSquare, Mic, RefreshCw, Search, Send, Sparkles } from "lucide-react";
+import { Loader2, MessageSquare, Mic, RefreshCw, Search, Send, Sparkles, Trash2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TabButton } from "@/components/ui/tab-button";
@@ -199,6 +199,23 @@ export function MessagesInbox() {
     }
   }
 
+  async function deleteConversation() {
+    if (!openThread || sending) return;
+    if (!window.confirm(`Удалить переписку с «${openThread.contact.name}»? Карточка клиента останется.`)) return;
+    setSending(true);
+    setError("");
+    try {
+      await api(`/messages/threads/${openThread.contact.id}`, { method: "DELETE" });
+      setDetail(null);
+      setSelected(null);
+      await loadThreads();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось удалить переписку.");
+    } finally {
+      setSending(false);
+    }
+  }
+
   return (
     <div className="flex h-full min-h-0 gap-4">
       <aside
@@ -286,6 +303,16 @@ export function MessagesInbox() {
                 className="ml-auto rounded-lg p-2 text-muted hover:bg-hovered hover:text-fg"
               >
                 <RefreshCw size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void deleteConversation()}
+                disabled={sending}
+                title="Удалить переписку"
+                aria-label="Удалить переписку"
+                className="rounded-lg p-2 text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-50"
+              >
+                <Trash2 size={15} />
               </button>
             </header>
 

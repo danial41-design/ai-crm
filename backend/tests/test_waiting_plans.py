@@ -1,0 +1,248 @@
+"""Waiting deadlines, independent stage moves and recoverable no-response outcomes."""
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from app.models import AuditLog, Lead
+from app.modules.engine import schedule, touch
+from app.modules.engine.schemas import TurnResult
+from app.modules.organizations.schemas import AutopilotOrgSettings
+from app.modules.pipelines.stage_config import StageConfig
+from app.shared.time import as_utc, utcnow
+from tests.test_engine import Fixture, run, stub_reply, stub_send
+
+
+@pytest.fixture
+async def fixture():
+    instance = await Fixture().setup()
+    try:
+        yield instance
+    finally:
+        await instance.close()
+
+
+async def lead_with_plan(fixture, *, rules=None):
+    config = StageConfig.model_validate(
+        {
+            "goal": "Согласовать встречу",
+            "scenarios": rules or [],
+            "touch": {"enabled": True, "delay_hours": 48, "max_touches": 3},
+        }
+    )
+    pipeline, stage, target = await fixture.add_pipeline(config)
+    contact, lead = await fixture.add_lead(pipeline, stage)
+    state = await schedule.ensure_state(fixture.session, lead, stage)
+    state.first_touch_at = utcnow() - timedelta(days=3)
+    state.last_touch_at = state.first_touch_at
+    state.scheduled_for = utcnow() - timedelta(minutes=1)
+    state.next_attempt_at = state.scheduled_for
+    await fixture.session.commit()
+    return contact, lead, stage, target, state
+
+
+async def test_default_archive_waits_and_inbound_restores_preserved_lead(fixture):
+    contact, lead, stage, _, state = await lead_with_plan(fixture)
+    at = utcnow()
+    settings = AutopilotOrgSettings(progressive_intervals_days=[1], progressive_final_wait_days=2)
+    assert not settings.delete_after_progressive
+    await schedule.apply_scenario_plan(fixture.session, lead, stage, settings, "progressive", at=at)
+    sent = at + timedelta(days=1)
+    await schedule.schedule_after_success(fixture.session, lead, stage, sent_at=sent)
+    assert state.touch_status == schedule.ARCHIVE_PENDING
+    await fixture.session.commit()
+    assert (
+        await schedule.finalize_exhausted_lead(
+            fixture.session, fixture.organization.id, lead.id, now=sent
+        )
+        is None
+    )
+    assert (
+        await schedule.finalize_exhausted_lead(
+            fixture.session, fixture.organization.id, lead.id, now=sent + timedelta(days=2)
+        )
+        == "archived"
+    )
+    assert await fixture.session.get(Lead, lead.id) is lead
+    assert state.touch_status == schedule.ARCHIVED
+    assert await fixture.session.scalar(
+        select(AuditLog.id).where(AuditLog.action == "lead.archive")
+    )
+    await schedule.schedule_after_inbound(fixture.session, lead, stage, sent + timedelta(days=3))
+    assert state.touch_status == schedule.PLANNED
+    assert not lead.ai_paused and lead.contact_id == contact.id
+
+
+@pytest.mark.parametrize("action", ["after_delay", "client_time"])
+async def test_one_off_message_is_first_progressive_reminder_not_double_wait(fixture, action):
+    _, lead, stage, _, state = await lead_with_plan(fixture)
+    at = utcnow()
+    promised = at + timedelta(days=2)
+    settings = AutopilotOrgSettings(progressive_intervals_days=[1, 3, 7], followup_delay_minutes=30)
+    await schedule.apply_scenario_plan(
+        fixture.session,
+        lead,
+        stage,
+        settings,
+        action,
+        at=at,
+        client_time=promised,
+        after_wait_action="progressive",
+    )
+    due = promised if action == "client_time" else at + timedelta(minutes=30)
+    assert as_utc(state.next_attempt_at) == due
+    await schedule.record_failure(fixture.session, state, "temporary connection error")
+    assert state.touches_sent == 0
+    await schedule.schedule_after_success(fixture.session, lead, stage, sent_at=due)
+    assert state.followup_plan["completed"] == 1 and state.touches_sent == 1
+    assert as_utc(state.next_attempt_at) == due + timedelta(days=3)
+
+
+async def test_failed_transition_keeps_progressive_plan(fixture, monkeypatch):
+    await fixture.connect_waha(monkeypatch)
+    stub_send(monkeypatch)
+    stub_reply(monkeypatch, TurnResult(trigger="high_interest", reply="Расскажу подробнее."))
+    contact, lead, stage, _, state = await lead_with_plan(
+        fixture,
+        rules=[
+            {
+                "trigger": "high_interest",
+                "action": "reply",
+                "next_action": "progressive",
+                "target_stage": "Удалённый этап",
+            }
+        ],
+    )
+    incoming = await fixture.inbound(contact, lead, "Мне интересно")
+    outcome = await run(fixture, lead, incoming)
+    assert outcome.reply_sent and not outcome.stage_moved
+    assert lead.stage_id == stage.id and state.next_attempt_at is not None
+    assert state.followup_plan["mode"] == "progressive"
+    assert state.followup_plan["transition_error"]
+
+
+async def test_successful_move_and_waiting_are_independent(fixture, monkeypatch):
+    await fixture.connect_waha(monkeypatch)
+    stub_send(monkeypatch)
+    stub_reply(monkeypatch, TurnResult(trigger="high_interest", reply="Расскажу подробнее."))
+    contact, lead, _, target, state = await lead_with_plan(
+        fixture,
+        rules=[
+            {
+                "trigger": "high_interest",
+                "action": "reply",
+                "next_action": "progressive",
+                "target_stage": "Успех",
+            }
+        ],
+    )
+    target.type = "OPEN"
+    target.settings = {"ai": StageConfig(goal="Согласовать встречу").to_settings()}
+    await fixture.session.commit()
+    incoming = await fixture.inbound(contact, lead, "Мне интересно")
+    outcome = await run(fixture, lead, incoming)
+    assert outcome.stage_moved and lead.stage_id == target.id
+    assert state.touch_status == schedule.PLANNED and state.followup_plan["mode"] == "progressive"
+
+
+async def test_missing_date_is_visible_and_watchdog_does_not_invent_it(fixture):
+    _, lead, stage, _, state = await lead_with_plan(fixture)
+    await schedule.apply_scenario_plan(
+        fixture.session, lead, stage, AutopilotOrgSettings(), "client_time", at=utcnow()
+    )
+    await fixture.session.commit()
+    await touch.scan_due(fixture.session)
+    assert state.touch_status == schedule.NEEDS_DATE and state.next_attempt_at is None
+    assert schedule.describe_state(state, lead, stage)["schedule_reason"]
+    assert not state.attention_required
+    when = utcnow() + timedelta(days=4)
+    await schedule.schedule_manual(fixture.session, lead, stage, when)
+    assert state.touch_status == schedule.PLANNED and as_utc(state.next_attempt_at) == when
+
+
+async def test_watchdog_repairs_attempt_but_never_replaces_lost_client_date(fixture):
+    _, lead, stage, _, state = await lead_with_plan(fixture)
+    when = utcnow() + timedelta(days=4)
+    await schedule.apply_scenario_plan(
+        fixture.session,
+        lead,
+        stage,
+        AutopilotOrgSettings(),
+        "client_time",
+        at=utcnow(),
+        client_time=when,
+    )
+    state.next_attempt_at = None
+    await fixture.session.commit()
+    await touch.scan_due(fixture.session)
+    assert as_utc(state.next_attempt_at) == when
+    state.scheduled_for = None
+    state.next_attempt_at = None
+    await fixture.session.commit()
+    await touch.scan_due(fixture.session)
+    assert state.touch_status == schedule.NEEDS_PLAN and state.next_attempt_at is None
+
+
+async def test_completed_rows_do_not_starve_new_leads_in_watchdog(fixture, monkeypatch):
+    contact, lead, stage, _, state = await lead_with_plan(fixture)
+    schedule.finish_plan(state, "Лимит исчерпан")
+    for index in range(5):
+        old = Lead(
+            organization_id=lead.organization_id,
+            pipeline_id=lead.pipeline_id,
+            stage_id=stage.id,
+            contact_id=contact.id,
+            title=f"Finished {index}",
+            status="OPEN",
+        )
+        fixture.session.add(old)
+        await fixture.session.flush()
+        schedule.finish_plan(await schedule.ensure_state(fixture.session, old, stage), "Завершён")
+    fresh = Lead(
+        organization_id=lead.organization_id,
+        pipeline_id=lead.pipeline_id,
+        stage_id=stage.id,
+        contact_id=contact.id,
+        title="Fresh",
+        status="OPEN",
+    )
+    fixture.session.add(fresh)
+    await fixture.session.commit()
+    called = []
+
+    async def fake_touch(_session, _organization_id, lead_id):
+        called.append(lead_id)
+        return touch.TouchOutcome("skipped", "test")
+
+    monkeypatch.setattr(touch, "run_touch", fake_touch)
+    await touch.scan_due(fixture.session, limit=1)
+    assert called == [fresh.id]
+    assert state.touch_status == schedule.COMPLETED
+
+
+async def test_inbound_during_drafting_prevents_stale_reminder(fixture, monkeypatch):
+    await fixture.connect_waha(monkeypatch)
+    sent = stub_send(monkeypatch)
+    contact, lead, _, _, state = await lead_with_plan(fixture)
+
+    async def draft(**_kwargs):
+        await fixture.inbound(contact, lead, "Я уже ответил, давайте обсудим")
+        return "Вы ещё думаете?"
+
+    monkeypatch.setattr(touch, "_draft", draft)
+    outcome = await touch.run_touch(fixture.session, fixture.organization.id, lead.id)
+    assert not sent and outcome.status == "skipped"
+    assert state.touches_sent == 0 and as_utc(state.next_attempt_at) > utcnow()
+
+
+async def test_pause_does_not_turn_deliberate_silence_into_new_campaign(fixture):
+    _, lead, stage, _, state = await lead_with_plan(fixture)
+    await schedule.apply_scenario_plan(
+        fixture.session, lead, stage, AutopilotOrgSettings(), "stop", at=utcnow()
+    )
+    lead.ai_paused = True
+    await schedule.set_paused(fixture.session, lead, stage, True)
+    lead.ai_paused = False
+    await schedule.set_paused(fixture.session, lead, stage, False)
+    assert state.touch_status == schedule.CANCELLED and state.next_attempt_at is None

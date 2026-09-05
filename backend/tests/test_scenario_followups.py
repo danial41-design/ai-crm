@@ -44,12 +44,14 @@ async def setup_lead(fixture, *, rules=None):
     return contact, lead, stage, target
 
 
-def test_transition_requires_destination_and_other_actions_reject_hidden_target():
+def test_transition_requires_destination_and_is_independent_from_waiting():
     with pytest.raises(ValidationError):
         ScenarioRule(trigger="high_interest", next_action="transition")
-    with pytest.raises(ValidationError):
-        ScenarioRule(trigger="high_interest", next_action="progressive", target_stage="Успех")
-    assert ScenarioRule(trigger="high_interest", target_stage="Успех").next_action == "transition"
+    rule = ScenarioRule(trigger="high_interest", next_action="progressive", target_stage="Успех")
+    assert rule.next_action == "progressive" and rule.target_stage == "Успех"
+    assert (
+        ScenarioRule(trigger="high_interest", target_stage="Успех").next_action == "stage_interval"
+    )
 
 
 def test_refusal_always_stops_future_sends():
@@ -95,12 +97,13 @@ async def test_one_delay_then_stage_intervals_start_at_step_zero(fixture):
 
 
 async def test_progression_advances_only_on_delivery_then_waits_before_deletion(fixture):
+    fixture.organization.settings = {"autopilot": {"delete_after_progressive": True}}
     _, lead, stage, _ = await setup_lead(fixture)
     state = await schedule.apply_scenario_plan(
         fixture.session,
         lead,
         stage,
-        AutopilotOrgSettings(),
+        AutopilotOrgSettings(delete_after_progressive=True),
         "progressive",
         at=NOW,
     )
@@ -133,12 +136,17 @@ async def test_progression_advances_only_on_delivery_then_waits_before_deletion(
 
 
 async def finished_chain(fixture):
+    fixture.organization.settings = {"autopilot": {"delete_after_progressive": True}}
     contact, lead, stage, _ = await setup_lead(fixture)
     state = await schedule.apply_scenario_plan(
         fixture.session,
         lead,
         stage,
-        AutopilotOrgSettings(progressive_intervals_days=[1], progressive_final_wait_days=1),
+        AutopilotOrgSettings(
+            progressive_intervals_days=[1],
+            progressive_final_wait_days=1,
+            delete_after_progressive=True,
+        ),
         "progressive",
         at=NOW,
     )
@@ -190,7 +198,7 @@ async def test_disabling_global_deletion_cancels_existing_job(fixture):
     assert not await schedule.delete_exhausted_lead(
         fixture.session, fixture.organization.id, lead.id, now=NOW + timedelta(days=3)
     )
-    assert state.touch_status == schedule.SENT
+    assert state.touch_status == schedule.ARCHIVED
     assert state.next_attempt_at is None
 
 

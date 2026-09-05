@@ -33,8 +33,6 @@ from app.models import (
     Organization,
     OrganizationMembership,
     OutboxEvent,
-    Pipeline,
-    PipelineStage,
     RiskLevel,
     User,
 )
@@ -56,6 +54,7 @@ from app.modules.messages import service as messages_service
 from app.modules.messages.router import _conversation_chat_id
 from app.modules.messages.schemas import MessageSend
 from app.modules.messages.service import (
+    delete_thread,
     list_thread,
     list_threads,
     record_inbound,
@@ -396,7 +395,7 @@ async def test_webhook_rejects_wrong_missing_and_unknown_credentials(
     assert await authenticate_webhook(fixture.session, integration.id, token)
 
 
-async def test_inbound_creates_a_contact_and_is_replay_safe(
+async def test_unknown_inbound_is_ignored_without_creating_a_contact_lead_or_thread(
     fixture: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await fixture.connect(fixture.actor, monkeypatch)
@@ -411,13 +410,10 @@ async def test_inbound_creates_a_contact_and_is_replay_safe(
         external_id="wamid.1",
         display_name="Аскар",
     )
-    assert first is not None
-
-    created = (
+    assert first is None
+    assert not (
         await fixture.session.execute(select(Contact).where(Contact.phone == "77770000009"))
-    ).scalar_one()
-    assert created.first_name == "Аскар"
-    assert created.organization_id == fixture.actor.organization_id
+    ).scalar_one_or_none()
 
     # Providers retry webhooks; the provider id must make that a no-op.
     assert await record_inbound(
@@ -429,12 +425,11 @@ async def test_inbound_creates_a_contact_and_is_replay_safe(
         external_id="wamid.1",
         display_name="Аскар",
     ) is None
-    rows = (await fixture.session.execute(select(Message))).scalars().all()
-    assert len(rows) == 1
+    assert not list((await fixture.session.execute(select(Message))).scalars())
+    assert await list_threads(fixture.session, fixture.actor) == []
 
     events = (await fixture.session.execute(select(OutboxEvent))).scalars().all()
-    assert {event.event_type for event in events} == {"contact.created", "message.received"}
-    assert all(event.organization_id == fixture.actor.organization_id for event in events)
+    assert not list(events)
 
 
 async def test_whatsapp_originated_outbound_is_saved_as_sent(
@@ -503,28 +498,9 @@ async def test_database_rejects_duplicate_contact_phone_per_tenant(fixture: Fixt
     await fixture.session.rollback()
 
 
-async def test_inbound_creates_a_lead_in_the_default_pipeline(
+async def test_inbound_to_a_known_contact_never_creates_a_lead(
     fixture: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pipeline = Pipeline(
-        organization_id=fixture.actor.organization_id,
-        name="WhatsApp sales",
-        entity_type="lead",
-        settings={"is_default": True},
-    )
-    fixture.session.add(pipeline)
-    await fixture.session.flush()
-    stage = PipelineStage(
-        organization_id=fixture.actor.organization_id,
-        pipeline_id=pipeline.id,
-        name="Новый",
-        position=0,
-        probability=5,
-        type="OPEN",
-        settings={},
-    )
-    fixture.session.add(stage)
-    await fixture.session.commit()
     await fixture.connect(fixture.actor, monkeypatch)
     integration = (await fixture.session.execute(select(Integration))).scalar_one()
 
@@ -532,19 +508,16 @@ async def test_inbound_creates_a_lead_in_the_default_pipeline(
         fixture.session,
         fixture.actor,
         integration,
-        chat_id="77770000019@c.us",
+        chat_id="77010000001@c.us",
         body="Хочу узнать цену",
         external_id="wamid.default-pipeline",
-        display_name="Дана",
+        display_name="Acme",
     )
 
-    assert message is not None and message.lead_id is not None
-    lead = await fixture.session.get(Lead, message.lead_id)
-    assert lead is not None
-    assert lead.pipeline_id == pipeline.id and lead.stage_id == stage.id
-    assert lead.source == "whatsapp" and lead.contact_id == message.contact_id
+    assert message is not None and message.lead_id is None
+    assert not list((await fixture.session.execute(select(Lead))).scalars())
     events = list((await fixture.session.execute(select(OutboxEvent))).scalars())
-    assert "lead.created" in {event.event_type for event in events}
+    assert {event.event_type for event in events} == {"message.received"}
 
 
 async def test_inbound_reuses_a_known_contact_and_ignores_unusable_payloads(
@@ -611,6 +584,17 @@ async def test_threads_group_by_contact_and_flag_waiting_replies(fixture: Fixtur
 
     only_waiting = await list_threads(fixture.session, fixture.actor, needs_reply=True)
     assert [item["name"] for item in only_waiting] == ["Ждёт"]
+
+
+async def test_deleting_a_thread_keeps_the_contact_but_removes_its_messages(fixture: Fixture) -> None:
+    await fixture.add_message(fixture.actor, fixture.contact, "Первое", "IN")
+    await fixture.add_message(fixture.actor, fixture.contact, "Ответ", "OUT")
+
+    result = await delete_thread(fixture.session, fixture.actor, fixture.contact.id)
+
+    assert result == {"deleted": 2}
+    assert await fixture.session.get(Contact, fixture.contact.id) is not None
+    assert await list_threads(fixture.session, fixture.actor) == []
 
 
 async def test_threads_and_history_are_tenant_scoped(fixture: Fixture) -> None:

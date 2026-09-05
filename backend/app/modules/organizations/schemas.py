@@ -52,6 +52,11 @@ class AutopilotOrgSettings(BaseModel):
     #: directly, which is what "writes first" means the rest of the time.
     drafts_only: bool = False
 
+    #: A short debounce lets a client finish a sequence of separate WhatsApp
+    #: bubbles before the model reads and answers the whole thought. Zero keeps
+    #: an explicitly requested immediate reply.
+    reply_after_inbound_seconds: int = Field(default=8, ge=0, le=120)
+
     followup_delay_minutes: int = Field(default=60, ge=1, le=10080)
     progressive_intervals_days: list[int] = Field(
         default_factory=lambda: [1, 3, 7, 15, 31, 63, 99], min_length=1, max_length=20
@@ -72,6 +77,33 @@ class AutopilotOrgSettings(BaseModel):
             start, end = self.active_hours
             if not (0 <= start <= 23 and 0 <= end <= 23):
                 raise ValueError("active_hours must be within 0..23")
+        return self
+
+
+class OrganizationUpdate(BaseModel):
+    """Editable identity fields of the current organization.
+
+    ``settings`` is intentionally absent: it contains server-managed state and
+    has dedicated endpoints, so a profile form can never overwrite it.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(min_length=2, max_length=200)
+    country: str = Field(min_length=2, max_length=2, pattern=r"^[A-Z]{2}$")
+    city: str = Field(min_length=1, max_length=120)
+    timezone: str = Field(min_length=1, max_length=64)
+    currency: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
+    business_type: str = Field(min_length=1, max_length=120)
+
+    @model_validator(mode="after")
+    def _timezone_exists(self) -> "OrganizationUpdate":
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(self.timezone)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("timezone must be a valid IANA timezone") from exc
         return self
 
 

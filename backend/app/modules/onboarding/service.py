@@ -28,7 +28,6 @@ from app.models import (
     PipelineStage,
     RiskLevel,
 )
-from app.modules.ai_agent.provider import AIProviderUnavailable, structured_response
 from app.modules.hitl.preview import PreviewPlan
 from app.modules.hitl.service import (
     claim_pending_action,
@@ -39,6 +38,7 @@ from app.modules.hitl.service import (
 )
 from app.modules.onboarding.schemas import CRMBlueprint
 from app.modules.onboarding.validation import BlueprintValidation, validate_blueprint
+from app.modules.pipelines.defaults import default_stage_presets
 from app.modules.pipelines.service import default_fsm_transitions
 from app.modules.pipelines.stage_config import SETTINGS_KEY
 
@@ -62,75 +62,12 @@ def required_permissions(blueprint: CRMBlueprint) -> list[str]:
     return permissions
 
 
-def _b2b_stage_ai(name: str, goal: str, *, terminal: bool) -> dict[str, Any]:
-    """Жесткие, уверенные настройки ИИ без дурацких анкет (required_fields)."""
-    if terminal:
-        return {
-            "ai_enabled": False,
-            "questions_enabled": False,
-            "goal": "",
-            "transition": {"on_complete": "stay"},
-        }
-    return {
-        "ai_enabled": True,
-        "questions_enabled": False,
-        "goal": goal,
-        "strategy_steps": [],
-        "required_fields": [],  # Убрали тупые анкеты
-        "transition": {"on_complete": "next", "require_all_fields": False},
-        "touch": {"enabled": True, "delay_hours": 24, "max_touches": 3}
-    }
-
-
 def fallback_blueprint() -> CRMBlueprint:
-    """Жесткий B2B стандарт воронки (5 этапов)."""
+    """The shared B2B defaults, without an LLM-generated scenario configuration."""
     return CRMBlueprint.model_validate(
         {
             "pipeline_name": "B2B Воронка продаж",
-            "stages": [
-                {
-                    "name": "Новые",
-                    "probability": 0,
-                    "type": "OPEN",
-                    "ai": _b2b_stage_ai(
-                        "Новые", 
-                        "Моментально зацепить лида, выявить текущую задачу и перехватить инициативу.", 
-                        terminal=False
-                    ),
-                },
-                {
-                    "name": "Первый контакт",
-                    "probability": 25,
-                    "type": "OPEN",
-                    "ai": _b2b_stage_ai(
-                        "Первый контакт", 
-                        "Презентовать ценность, скинуть прайс/материалы и жестко закрыть на следующий шаг (звонок/зум).", 
-                        terminal=False
-                    ),
-                },
-                {
-                    "name": "Привлечение",
-                    "probability": 65,
-                    "type": "OPEN",
-                    "ai": _b2b_stage_ai(
-                        "Привлечение", 
-                        "Финальное дожатие и закрытие сделки. Общаться из позиции силы, выбивать реквизиты или оплату.", 
-                        terminal=False
-                    ),
-                },
-                {
-                    "name": "Успех",
-                    "probability": 100,
-                    "type": "WON",
-                    "ai": _b2b_stage_ai("Успех", "", terminal=True),
-                },
-                {
-                    "name": "Провал",
-                    "probability": 0,
-                    "type": "LOST",
-                    "ai": _b2b_stage_ai("Провал", "", terminal=True),
-                },
-            ],
+            "stages": default_stage_presets(),
             "custom_fields": [
                 {"key": "budget", "name": "Бюджет", "entity_type": "lead", "field_type": "number"},
                 {
@@ -159,10 +96,9 @@ async def generate_blueprint(description: str) -> tuple[CRMBlueprint, str, str |
     if description.strip():
         if blueprint.organization is None:
             from app.modules.onboarding.schemas import BlueprintOrganization
+
             blueprint.organization = BlueprintOrganization()
-        blueprint.organization.settings = {
-            "autopilot": {"business_context": description.strip()}
-        }
+        blueprint.organization.settings = {"autopilot": {"business_context": description.strip()}}
     return blueprint, "deterministic_b2b_standard", None
 
 

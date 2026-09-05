@@ -10,6 +10,7 @@ from app.core.context import ActorContext
 from app.models import Organization
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
+    OrganizationUpdate,
     read_autopilot_settings,
     write_autopilot_settings,
 )
@@ -43,6 +44,39 @@ async def update_autopilot_settings(
     )
     await session.commit()
     return config
+
+
+async def update_current(
+    session: AsyncSession, actor: ActorContext, data: OrganizationUpdate
+) -> dict[str, Any]:
+    """Update the organization profile without exposing internal settings."""
+    actor.require("organization.update")
+    organization = await session.get(Organization, actor.organization_id)
+    if organization is None:
+        raise ValueError("organization not found")
+    before = {
+        "name": organization.name,
+        "country": organization.country,
+        "city": organization.city,
+        "timezone": organization.timezone,
+        "currency": organization.currency,
+        "business_type": organization.business_type,
+    }
+    values = data.model_dump()
+    for field, value in values.items():
+        setattr(organization, field, value)
+    add_audit(
+        session,
+        actor,
+        action="organization.update",
+        entity_type="organization",
+        entity_id=organization.id,
+        old_values=before,
+        new_values=values,
+        reason="Updated organization profile",
+    )
+    await session.commit()
+    return serialize_current(organization)
 
 
 def in_active_hours(active_hours: tuple[int, int] | None, timezone_name: str) -> bool:

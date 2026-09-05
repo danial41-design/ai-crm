@@ -83,12 +83,15 @@ export function CustomSelect({
       <button
         type="button"
         disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={label}
         onClick={() => setOpen(!open)}
         className={`flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-subtle px-3 py-2 text-left text-[13px] outline-none transition-colors
           ${disabled ? "opacity-50 cursor-not-allowed" : "hover:border-line-strong focus:border-accent focus:ring-1 focus:ring-accent-soft cursor-pointer"}
           ${!selected ? "text-muted" : "text-fg"}`}
       >
-        <span className="truncate">{label}</span>
+        <span className="min-w-0 whitespace-normal break-words">{label}</span>
         <ChevronDown
           size={14}
           className={`shrink-0 text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`}

@@ -43,6 +43,19 @@ class WahaError(RuntimeError):
     """WAHA refused the request, or could not be reached at all."""
 
 
+def _error_detail(response: httpx.Response) -> str:
+    """Return a bounded provider explanation without echoing request secrets."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    if isinstance(payload, dict):
+        detail = payload.get("message") or payload.get("error") or payload.get("detail")
+        if isinstance(detail, str):
+            return " ".join(detail.split())[:300]
+    return ""
+
+
 @dataclass(frozen=True, slots=True)
 class WahaConfig:
     """Non-secret connection settings. The API key is deliberately not a field."""
@@ -106,9 +119,20 @@ async def check_phone_exists(config: WahaConfig, api_key: str, phone: str) -> st
     if not result["numberExists"]:
         return None
     chat_id = str(result.get("chatId") or "").strip()
-    if not phone_from_chat_id(chat_id):
-        raise WahaError("WAHA returned no reachable chat id for an existing number")
-    return chat_id
+    if phone_from_chat_id(chat_id):
+        return chat_id
+    # GOWS 2026.8+ can confirm the number but return a LID as ``chatId``.
+    # Its ``pn`` is the verified phone identity; never send to an opaque LID.
+    verified_phone = phone_from_chat_id(str(result.get("pn") or "")) or phone_digits(
+        str(result.get("pn") or "")
+    )
+    if verified_phone:
+        return chat_id_for_phone(verified_phone)
+    # Older GOWS releases sometimes report only ``numberExists: true`` and
+    # omit both a phone chat id and ``pn``. The number was just verified by the
+    # authenticated WAHA session, so the original phone-backed id is a safe
+    # delivery target (unlike the opaque LID returned by newer releases).
+    return chat_id_for_phone(digits)
 
 
 def phone_from_chat_id(chat_id: str) -> str:
@@ -174,7 +198,9 @@ async def _request(
     if response.status_code == 204 or not response.content:
         return {}
     if response.status_code >= 400:
-        raise WahaError(f"WAHA returned {response.status_code}")
+        detail = _error_detail(response)
+        suffix = f": {detail}" if detail else ""
+        raise WahaError(f"WAHA returned {response.status_code}{suffix}")
     try:
         return response.json()
     except ValueError:

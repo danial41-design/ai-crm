@@ -47,6 +47,7 @@ export type Lead = {
   next_touch_at: string | null;
   first_touch_pending: boolean;
   touch_status: string | null;
+  touch_reason?: string | null;
   updated_at: string;
   version: number;
 };
@@ -77,6 +78,11 @@ export type ClientWorkspace = {
 };
 
 export type LeadTouch = {
+  schedule_reason?: string | null;
+  waiting_for_reply?: boolean;
+  next_after_send_days?: number | null;
+  reminders_sent?: number;
+  reminder_limit?: number;
   followup_plan?: {
     mode?: string;
     intervals_days?: number[];
@@ -84,6 +90,8 @@ export type LeadTouch = {
     final_wait_days?: number;
     delete_after?: boolean;
     awaiting_delete?: boolean;
+    after_wait_action?: "stage_interval" | "progressive";
+    transition_error?: string;
   };
   first_touch_pending: boolean;
   first_touch_at: string | null;
@@ -154,6 +162,7 @@ export type ScenarioRule = {
   event_description?: string;
   action: ScenarioAction;
   next_action?: ScenarioNextAction;
+  after_wait_action?: "stage_interval" | "progressive";
   template: string | null;
   target_stage: string | null;
   schedule: ScenarioSchedule;
@@ -209,6 +218,12 @@ export type StageVocabulary = {
   custom_trigger_pattern: string;
   on_complete: Array<"next" | "stay" | "manual">;
   defaults: StageAgentConfig;
+  stage_presets?: Array<{
+    name: string;
+    type: string;
+    probability: number;
+    ai: StageAgentConfig;
+  }>;
   limits: {
     strategy_steps: number;
     required_fields: number;
