@@ -244,3 +244,180 @@ async def test_the_actual_request_keeps_strict_on_for_a_closed_schema(
     )
 
     assert captured["payload"]["text"]["format"]["strict"] is True
+
+
+async def test_claude_provider_unavailable_when_key_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ai_provider", "claude")
+    monkeypatch.setattr(settings, "claude_api_key", None)
+    monkeypatch.setattr(settings, "anthropic_api_key", None)
+
+    with pytest.raises(provider.AIProviderUnavailable, match="CLAUDE_API_KEY"):
+        await provider.structured_response(
+            instructions="x",
+            user_input="y",
+            name="turn",
+            schema={"type": "object"},
+        )
+
+
+async def test_claude_request_payload_format_and_tool_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ai_provider", "claude")
+    monkeypatch.setattr(settings, "claude_api_key", "sk-ant-test")
+    captured: dict[str, Any] = {}
+
+    class _ClaudeFakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "crm_command_plan",
+                        "input": {"action": "reply", "content": "Hello!"},
+                    }
+                ]
+            }
+
+    class _ClaudeFakeClient:
+        def __init__(self, captured: dict[str, Any]) -> None:
+            self._captured = captured
+
+        async def __aenter__(self) -> _ClaudeFakeClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def post(
+            self, url: str, *, headers: dict[str, str], json: dict[str, Any]
+        ) -> _ClaudeFakeResponse:
+            self._captured["url"] = url
+            self._captured["headers"] = headers
+            self._captured["payload"] = json
+            return _ClaudeFakeResponse()
+
+    monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **_: _ClaudeFakeClient(captured))
+
+    result = await provider.structured_response(
+        instructions="inst",
+        user_input="hello",
+        name="crm_command_plan",
+        schema={"type": "object", "properties": {"action": {"type": "string"}}},
+    )
+
+    assert result == {"action": "reply", "content": "Hello!"}
+    assert captured["url"] == "https://api.anthropic.com/v1/messages"
+    assert captured["headers"]["x-api-key"] == "sk-ant-test"
+    assert captured["headers"]["anthropic-version"] == "2023-06-01"
+    assert captured["payload"]["model"] == "claude-haiku-4-5"
+    assert captured["payload"]["tool_choice"]["name"] == "crm_command_plan"
+    assert captured["payload"]["tools"][0]["name"] == "crm_command_plan"
+
+
+async def test_claude_model_override_and_openai_model_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ai_provider", "claude")
+    monkeypatch.setattr(settings, "claude_api_key", "sk-ant-test")
+    captured: dict[str, Any] = {}
+
+    class _ClaudeFakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "content": [
+                    {"type": "tool_use", "name": "turn", "input": {"status": "ok"}}
+                ]
+            }
+
+    class _ClaudeFakeClient:
+        def __init__(self, captured: dict[str, Any]) -> None:
+            self._captured = captured
+
+        async def __aenter__(self) -> _ClaudeFakeClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def post(
+            self, url: str, *, headers: dict[str, str], json: dict[str, Any]
+        ) -> _ClaudeFakeResponse:
+            self._captured["payload"] = json
+            return _ClaudeFakeResponse()
+
+    monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **_: _ClaudeFakeClient(captured))
+
+    # OpenAI model override passed (e.g. from ai_summary_model="gpt-4o-mini") must be ignored
+    await provider.structured_response(
+        instructions="inst",
+        user_input="test",
+        name="turn",
+        schema={"type": "object"},
+        model="gpt-4o-mini",
+    )
+    assert captured["payload"]["model"] == "claude-haiku-4-5"
+
+    # Explicit Claude model override must be respected
+    await provider.structured_response(
+        instructions="inst",
+        user_input="test",
+        name="turn",
+        schema={"type": "object"},
+        model="claude-3-5-sonnet-20241022",
+    )
+    assert captured["payload"]["model"] == "claude-3-5-sonnet-20241022"
+
+
+async def test_claude_text_json_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ai_provider", "claude")
+    monkeypatch.setattr(settings, "claude_api_key", "sk-ant-test")
+
+    class _ClaudeTextResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "```json\n{\"decision\": \"approved\"}\n```",
+                    }
+                ]
+            }
+
+    class _ClaudeFakeClient:
+        async def __aenter__(self) -> _ClaudeFakeClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> _ClaudeTextResponse:
+            return _ClaudeTextResponse()
+
+    monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **_: _ClaudeFakeClient())
+
+    res = await provider.structured_response(
+        instructions="inst",
+        user_input="test",
+        name="decision",
+        schema={"type": "object"},
+    )
+    assert res == {"decision": "approved"}

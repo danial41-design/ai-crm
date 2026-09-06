@@ -1,5 +1,5 @@
-import { ClientsBoard } from "@/features/clients/clients-board";
+import { ClientsScreen } from "@/features/clients/clients-screen";
 
 export default function Page() {
-  return <ClientsBoard />;
+  return <ClientsScreen initialView="list" />;
 }

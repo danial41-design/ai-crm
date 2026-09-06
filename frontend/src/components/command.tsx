@@ -12,10 +12,21 @@ const EXAMPLES = [
   "Почему продажи упали в этом месяце?",
 ];
 
-/** Cmd/Ctrl+K palette plus the AI sidebar it hands the command over to. */
-export function AICommand() {
+/**
+ * Cmd/Ctrl+K palette plus the AI sidebar it hands the command over to.
+ *
+ * The panel is controlled by the workspace shell because the «ИИ» entry in the
+ * navigation rail opens the same surface; two independent copies of that state
+ * would let the rail and the toolbar disagree about whether AI is open.
+ */
+export function AICommand({
+  panelOpen: sidebar,
+  onPanelOpenChange: setSidebar,
+}: {
+  panelOpen: boolean;
+  onPanelOpenChange: (open: boolean) => void;
+}) {
   const [palette, setPalette] = useState(false);
-  const [sidebar, setSidebar] = useState(false);
   const [draft, setDraft] = useState("");
 
   useEffect(() => {
@@ -34,7 +45,7 @@ export function AICommand() {
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [palette]);
+  }, [palette, setSidebar]);
 
   function choose(value: string) {
     setDraft(value);
@@ -48,20 +59,24 @@ export function AICommand() {
         <button
           type="button"
           onClick={() => setPalette(true)}
-          className="hidden items-center gap-2 rounded-[10px] border border-line bg-subtle px-3 py-[7px] text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg sm:flex"
+          title="Палитра команд"
+          className="hidden h-[34px] items-center gap-2 rounded-[10px] border border-line bg-panel-subtle px-2.5 text-[12.5px] text-muted transition-colors hover:bg-panel-hover hover:text-fg xl:flex"
         >
-          <Search size={15} />
+          <Search size={15} strokeWidth={1.8} />
           Команда
-          <kbd className="text-[11px] text-muted">Ctrl K</kbd>
+          <kbd className="rounded-[5px] border border-line px-1 font-sans text-[10.5px] leading-[15px] text-faint">
+            ⌘K
+          </kbd>
         </button>
         <button
           type="button"
           onClick={() => setSidebar(true)}
-          className="flex items-center gap-2 rounded-[10px] bg-solid px-3 py-[7px] text-[12px] font-bold text-solid-fg transition-colors hover:bg-solid-hover"
+          aria-label="Открыть AI-ассистента"
+          className="flex h-[34px] shrink-0 items-center gap-1.5 rounded-[10px] bg-solid px-3 text-[12.5px] font-medium text-solid-fg shadow-panel transition-colors hover:bg-solid-hover"
         >
-          <Bot size={16} />
+          <Bot size={16} strokeWidth={1.9} />
           <span className="hidden sm:inline">AI</span>
-          <PanelRight size={14} />
+          <PanelRight size={13} className="hidden sm:block opacity-70" />
         </button>
       </div>
 

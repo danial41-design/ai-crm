@@ -1,40 +1,46 @@
+import Image from "next/image";
 import Link from "next/link";
-import { WORKSPACE_NAV } from "./navigation";
+import { HOME_HREF } from "./navigation";
 
 export function BrandMark({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 40 40" aria-hidden="true" className={className}>
-      <rect width="40" height="40" rx="11" fill="var(--solid)" />
-      <g
-        fill="none"
-        stroke="var(--solid-fg)"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M15.5 15 11 20l4.5 5" />
-        <path d="M24.5 15 29 20l-4.5 5" />
-        <path d="M22 13.5 18 26.5" />
-      </g>
-    </svg>
+    <Image
+      src="/logo.png"
+      alt="IFlow CRM"
+      width={36}
+      height={36}
+      className={`shrink-0 object-contain ${className ?? "h-[32px] w-[32px]"}`}
+      priority
+    />
   );
 }
 
-/** Wordmark plus the mark, linking back to the first workspace tab. */
-export function Brand({ className = "" }: { className?: string }) {
+/** Wordmark plus the mark, linking back to the workspace home. */
+export function Brand({
+  compact = false,
+  className = "",
+  onNavigate,
+}: {
+  compact?: boolean;
+  className?: string;
+  onNavigate?: () => void;
+}) {
   return (
     <Link
-      href={WORKSPACE_NAV[0].href}
-      aria-label="onAIcode"
-      className={`flex items-center gap-3 ${className}`}
+      href={HOME_HREF}
+      onClick={onNavigate}
+      aria-label="IFlow CRM"
+      className={`flex items-center gap-2.5 rounded-[10px] transition-opacity hover:opacity-90 ${className}`}
     >
-      <BrandMark className="h-10 w-10 shrink-0 lg:h-[46px] lg:w-[46px]" />
-      <span className="hidden min-w-0 flex-col leading-tight lg:flex">
-        <b className="truncate text-[19px] font-extrabold tracking-tight text-heading">
-          on<span className="text-accent">AI</span>code
-        </b>
-        <small className="truncate text-[12px] text-muted">AI Sales Workspace</small>
-      </span>
+      <BrandMark className="h-[32px] w-[32px]" />
+      {!compact && (
+        <span className="flex min-w-0 flex-col leading-none">
+          <b className="truncate text-[15px] font-semibold tracking-[-.02em] text-heading">
+            IFlow <span className="text-solid">CRM</span>
+          </b>
+          <small className="mt-[3px] truncate text-[11px] font-normal text-faint">AI Sales Workspace</small>
+        </span>
+      )}
     </Link>
   );
 }

@@ -31,6 +31,35 @@ export type CommandResult = {
   results?: Array<{ tool_key: string; result: ToolResult }>;
 };
 
+export type Me = {
+  user_id: string;
+  membership_id: string;
+  organization_id: string;
+  permissions: string[];
+  roles: string[];
+};
+
+export type OrganizationSummary = {
+  id: string;
+  name: string;
+  country: string;
+  city: string;
+  timezone: string;
+  currency: string;
+  business_type: string;
+};
+
+/** GET /organizations/current/members. Requires `users.read`; a role without it
+ *  simply sees no owner names, which the UI degrades to rather than failing. */
+export type Member = {
+  membership_id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  status: string;
+  roles: string[];
+};
+
 export type Lead = {
   id: string;
   title: string;
@@ -41,6 +70,8 @@ export type Lead = {
   notes: string | null;
   source: string | null;
   contact_id: string | null;
+  company_id?: string | null;
+  responsible_membership_id: string | null;
   status: string;
   custom_data: Record<string, unknown>;
   ai_paused: boolean;
@@ -48,6 +79,10 @@ export type Lead = {
   first_touch_pending: boolean;
   touch_status: string | null;
   touch_reason?: string | null;
+  /** Last outbound / inbound message, projected from the autopilot state row. */
+  last_touch_at?: string | null;
+  last_incoming_at?: string | null;
+  created_at: string;
   updated_at: string;
   version: number;
 };

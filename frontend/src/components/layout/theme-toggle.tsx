@@ -26,10 +26,10 @@ export function ThemeToggle() {
       onClick={toggle}
       aria-label="Переключить тему"
       title="Переключить тему"
-      className="theme-toggle grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] border border-line bg-subtle text-heading transition-colors hover:border-line-strong"
+      className="theme-toggle grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] border border-line bg-panel-subtle text-fg transition-colors hover:bg-panel-hover hover:text-heading"
     >
-      <Sun size={16} className="icon-sun" />
-      <Moon size={16} className="icon-moon" />
+      <Sun size={16} strokeWidth={1.8} className="icon-sun" />
+      <Moon size={16} strokeWidth={1.8} className="icon-moon" />
     </button>
   );
 }

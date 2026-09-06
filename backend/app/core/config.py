@@ -28,7 +28,12 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = None
     openrouter_api_key: str | None = None
     openrouter_model: str = "nvidia/nemotron-3.5-lightning:free"
-    #: Which LLM backend answers. "auto" prefers OpenAI/OpenRouter when key is present,
+    claude_api_key: str | None = None
+    anthropic_api_key: str | None = None
+    claude_model: str = "claude-haiku-4-5"
+    anthropic_model: str = "claude-haiku-4-5"
+    claude_timeout_seconds: int = 45
+    #: Which LLM backend answers. "auto" prefers Claude/OpenAI/OpenRouter when key is present,
     #: or falls back to Gemini.
     ai_provider: str = "auto"
     #: Gemini model name. Kept separate from `openai_model`: sending either name to the
@@ -93,12 +98,14 @@ class Settings(BaseSettings):
     def resolved_ai_provider(self) -> str:
         """The backend a call will actually go to, with "auto" already decided."""
         choice = self.ai_provider.strip().lower()
-        if choice in {"openai", "gemini", "openrouter"}:
-            return choice
+        if choice in {"openai", "gemini", "openrouter", "claude", "anthropic"}:
+            return "claude" if choice == "anthropic" else choice
         if self.openrouter_api_key:
             return "openrouter"
         if self.openai_api_key:
             return "openai"
+        if self.claude_api_key or self.anthropic_api_key:
+            return "claude"
         return "gemini"
 
     @model_validator(mode="after")

@@ -128,6 +128,12 @@ class LeadOut(BaseModel):
     first_touch_pending: bool = False
     touch_status: str | None = None
     touch_reason: str | None = None
+    #: Last outbound and last inbound message. Both already sit in the autopilot
+    #: state row the list query loads, so the client list can show a real "last
+    #: contact" column without a second round trip.
+    last_touch_at: datetime | None = None
+    last_incoming_at: datetime | None = None
+    created_at: datetime
     #: Drives the board's "no movement for N" pill, so a stalled card is visible.
     updated_at: datetime
     version: int

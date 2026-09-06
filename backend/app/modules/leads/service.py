@@ -143,11 +143,15 @@ async def list_leads(
         lead.next_touch_at = state.next_attempt_at if state else None  # type: ignore[attr-defined]
         lead.first_touch_pending = bool(state and state.first_touch_at is None)  # type: ignore[attr-defined]
         lead.touch_status = state.touch_status if state else None  # type: ignore[attr-defined]
-        lead.touch_reason = (
+        lead.last_touch_at = state.last_touch_at if state else None  # type: ignore[attr-defined]
+        lead.last_incoming_at = state.last_incoming_at if state else None  # type: ignore[attr-defined]
+        # The ignore belongs on the assignment, not on the closing paren: mypy
+        # attributes the error to the first line of the statement.
+        lead.touch_reason = (  # type: ignore[attr-defined]
             touch_schedule.describe_state(state, lead, stages[lead.stage_id])["schedule_reason"]
             if state and lead.stage_id in stages
             else None
-        )  # type: ignore[attr-defined]
+        )
     return leads
 
 
