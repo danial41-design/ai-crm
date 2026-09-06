@@ -100,11 +100,14 @@ async def main() -> int:
     args = parser.parse_args()
 
     print(f"provider={settings.resolved_ai_provider} model=", end="")
-    print(
-        settings.openai_model
-        if settings.resolved_ai_provider == "openai"
-        else settings.ai_model
-    )
+    if settings.resolved_ai_provider == "claude":
+        print(settings.claude_model)
+    elif settings.resolved_ai_provider == "openai":
+        print(settings.openai_model)
+    elif settings.resolved_ai_provider == "openrouter":
+        print(settings.openrouter_model)
+    else:
+        print(settings.ai_model)
 
     grades: list[Grade] = []
     try:

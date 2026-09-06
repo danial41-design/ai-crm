@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.api.deps import ActorDep, SessionDep
 from app.models import Organization
+from app.modules.memberships.service import list_memberships
 from app.modules.organizations.schemas import AutopilotOrgSettings, OrganizationUpdate
 from app.modules.organizations.service import (
     serialize_current,
@@ -22,6 +23,18 @@ async def current_organization(actor: ActorDep, session: SessionDep) -> dict[str
         await session.execute(select(Organization).where(Organization.id == actor.organization_id))
     ).scalar_one()
     return serialize_current(org)
+
+
+@router.get("/current/members")
+async def current_members(actor: ActorDep, session: SessionDep) -> list[dict[str, Any]]:
+    """Who can own a record.
+
+    ``responsible_membership_id`` has been on leads, contacts and companies all
+    along with nothing to resolve it against, so the owner column could only ever
+    render a UUID. The listing service already existed and enforces ``users.read``;
+    this only gives it a route.
+    """
+    return await list_memberships(session, actor)
 
 
 @router.put("/current/autopilot")
