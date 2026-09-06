@@ -1,0 +1,419 @@
+/* ==========================================================================
+   IFlowCRM — landing design system.
+
+   Everything here is namespaced under `.iflow` so the marketing page and the
+   operator workspace never fight over a token. The palette is fixed light:
+   white ground, silver geometry, one cyan accent.
+   ========================================================================== */
+
+.iflow {
+  /* --- ground ------------------------------------------------------------ */
+  --if-white: #ffffff;
+  --if-mist: #f7f9fc;
+  --if-silver-50: #f1f4f9;
+  --if-silver-100: #e5eaf1;
+  --if-silver-300: #cbd5e1;
+  --if-silver-400: #94a3b8;
+
+  /* --- ink ---------------------------------------------------------------- */
+  --if-graphite: #111827;
+  --if-muted: #5c6b7f;
+  --if-faint: #8593a6;
+
+  /* --- accent -------------------------------------------------------------
+     `--if-cyan` is the brand accent and is used for geometry, glow and fills.
+     `--if-cyan-ink` is the same hue darkened to clear 4.5:1 on white, so cyan
+     type never drops below AA. */
+  --if-cyan: #27bceb;
+  --if-cyan-ink: #0a7ba6;
+  --if-cyan-soft: #bae9fa;
+  --if-cyan-wash: rgba(39, 188, 235, 0.08);
+  --if-cyan-line: rgba(39, 188, 235, 0.38);
+
+  /* --- material ----------------------------------------------------------- */
+  --if-glass: rgba(255, 255, 255, 0.72);
+  --if-hairline: rgba(148, 163, 184, 0.28);
+  --if-hairline-strong: rgba(148, 163, 184, 0.46);
+  --if-shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04), 0 4px 14px rgba(17, 24, 39, 0.04);
+  --if-shadow-md: 0 2px 6px rgba(17, 24, 39, 0.04), 0 18px 44px rgba(17, 24, 39, 0.07);
+  --if-shadow-cyan: 0 10px 40px rgba(39, 188, 235, 0.18);
+
+  /* --- motion ------------------------------------------------------------- */
+  --if-e-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --if-e-inout: cubic-bezier(0.65, 0, 0.35, 1);
+  --if-d-micro: 220ms;
+  --if-d-base: 560ms;
+
+  /* --- rhythm ------------------------------------------------------------- */
+  --if-gutter: clamp(1.25rem, 4vw, 2.5rem);
+  --if-shell: 1280px;
+  --if-section: clamp(4.5rem, 8vw, 7.5rem);
+
+  /* Pointer field. Written by JS, read by decorative layers. Defaults to the
+     rest position so a no-JS render is still correct. */
+  --if-px: 0;
+  --if-py: 0;
+
+  font-family: var(--font-inter), "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  font-variant-ligatures: common-ligatures;
+  color: var(--if-graphite);
+  background: var(--if-white);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: clip;
+}
+
+/* The workspace paints the document a warm grey; the landing owns white. */
+body:has(.iflow) {
+  background: var(--if-white);
+}
+
+.iflow ::selection {
+  background: var(--if-cyan-soft);
+  color: var(--if-graphite);
+}
+
+/* ==========================================================================
+   Reveal contract
+
+   `html.iflow-motion` is stamped by a pre-paint script only when JS is alive
+   and the visitor has not asked for reduced motion. Without it every
+   `[data-r]` element renders at its final state, so no-JS and reduced-motion
+   visitors see a complete page instead of an empty one.
+   ========================================================================== */
+html.iflow-motion .iflow [data-r] {
+  opacity: 0;
+}
+/* Elements the hero timeline owns start invisible so nothing flashes before
+   the sequence begins. Each one is listed, rather than a blanket rule, so an
+   element that loses its animation can never go permanently missing. */
+html.iflow-motion .iflow :is(.if-hero__line, [data-hero-eyebrow], [data-hero-lead], [data-hero-cta], [data-hero-meta], [data-plate], [data-spark], [data-node], [data-core-spark], [data-core-body]) {
+  opacity: 0;
+}
+
+/* ==========================================================================
+   Layout primitives
+   ========================================================================== */
+.if-shell {
+  width: 100%;
+  max-width: var(--if-shell);
+  margin-inline: auto;
+  padding-inline: var(--if-gutter);
+}
+
+.if-section {
+  position: relative;
+  padding-block: var(--if-section);
+}
+
+.if-section--mist {
+  background: linear-gradient(180deg, var(--if-white) 0%, var(--if-mist) 22%, var(--if-mist) 78%, var(--if-white) 100%);
+}
+
+/* Vertical hairline that carries the eye — and the AI core's thread — from one
+   section into the next. */
+.if-link {
+  display: flex;
+  justify-content: center;
+  height: clamp(4rem, 8vw, 7rem);
+  pointer-events: none;
+  /* Sits inside the neighbouring sections' padding rather than adding a third
+     block of empty space between them. */
+  margin-block: calc(var(--if-section) * -0.5);
+}
+.if-link i {
+  display: block;
+  width: 1px;
+  height: 100%;
+  background: linear-gradient(180deg, transparent, var(--if-hairline-strong) 32%, var(--if-hairline-strong) 68%, transparent);
+  position: relative;
+}
+.if-link i::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: var(--if-cyan);
+  box-shadow: 0 0 0 4px rgba(39, 188, 235, 0.14);
+}
+html.iflow-motion .if-link i::after {
+  animation: if-travel 5.5s var(--if-e-inout) infinite;
+}
+@keyframes if-travel {
+  0%, 8% { transform: translateY(-160%); opacity: 0; }
+  22% { opacity: 1; }
+  78% { opacity: 1; }
+  92%, 100% { transform: translateY(160%); opacity: 0; }
+}
+
+/* ==========================================================================
+   Typography
+   ========================================================================== */
+.if-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.19em;
+  text-transform: uppercase;
+  color: var(--if-cyan-ink);
+}
+.if-eyebrow::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--if-cyan);
+  flex: none;
+}
+.if-eyebrow--muted { color: var(--if-muted); }
+
+.if-h1 {
+  margin: 0;
+  /* Sized to the longest Russian line in the headline ("с вашим бизнесом.")
+     so it never wraps inside the copy column. */
+  font-size: clamp(2.5rem, 4.6vw, 4.75rem);
+  font-weight: 600;
+  line-height: 0.96;
+  letter-spacing: -0.045em;
+  color: var(--if-graphite);
+}
+.if-h2 {
+  margin: 0;
+  font-size: clamp(2rem, 4.2vw, 3.75rem);
+  font-weight: 600;
+  line-height: 1.02;
+  letter-spacing: -0.038em;
+  color: var(--if-graphite);
+  text-wrap: balance;
+}
+.if-h3 {
+  margin: 0;
+  font-size: clamp(1.125rem, 1.6vw, 1.375rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.if-lead {
+  margin: 0;
+  font-size: clamp(1rem, 1.15vw, 1.1875rem);
+  line-height: 1.62;
+  color: var(--if-muted);
+  max-width: 36rem;
+  text-wrap: pretty;
+}
+.if-body {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.62;
+  color: var(--if-muted);
+}
+.if-cy { color: var(--if-cyan-ink); }
+.if-mono {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+.if-label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--if-faint);
+}
+
+/* Measured against the display type, not the body copy: a `ch` here is the
+   16px root character and would crush a 60px heading into four short lines. */
+.if-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  max-width: 46rem;
+}
+
+/* ==========================================================================
+   Controls
+   ========================================================================== */
+.if-btn {
+  --if-btn-bg: var(--if-white);
+  --if-btn-fg: var(--if-graphite);
+  --if-btn-bd: var(--if-hairline-strong);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  padding: 0.9375rem 1.5rem;
+  border: 1px solid var(--if-btn-bd);
+  border-radius: 999px;
+  background: var(--if-btn-bg);
+  color: var(--if-btn-fg);
+  font-size: 0.9375rem;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform var(--if-d-micro) var(--if-e-out),
+    box-shadow var(--if-d-micro) var(--if-e-out),
+    background-color var(--if-d-micro) var(--if-e-out),
+    border-color var(--if-d-micro) var(--if-e-out);
+}
+.if-btn svg { flex: none; transition: transform var(--if-d-micro) var(--if-e-out); }
+.if-btn:hover { transform: translateY(-1px) scale(1.012); }
+.if-btn:hover svg { transform: translateX(4px); }
+.if-btn:active { transform: translateY(0) scale(0.995); }
+.if-btn:focus-visible {
+  outline: 2px solid var(--if-cyan-ink);
+  outline-offset: 3px;
+}
+
+.if-btn--primary {
+  --if-btn-bg: var(--if-cyan);
+  --if-btn-fg: var(--if-graphite);
+  --if-btn-bd: transparent;
+  box-shadow: var(--if-shadow-cyan);
+  font-weight: 600;
+}
+.if-btn--primary:hover {
+  --if-btn-bg: #35c7f3;
+  box-shadow: 0 14px 46px rgba(39, 188, 235, 0.3);
+}
+
+.if-btn--ghost {
+  --if-btn-bg: transparent;
+  --if-btn-bd: var(--if-hairline);
+}
+.if-btn--ghost:hover {
+  --if-btn-bg: var(--if-white);
+  --if-btn-bd: var(--if-hairline-strong);
+  box-shadow: var(--if-shadow-sm);
+}
+
+.if-btn--sm { padding: 0.5625rem 1.0625rem; font-size: 0.875rem; }
+
+/* Text link with a cyan point that grows into an underline. */
+.if-link-a {
+  position: relative;
+  color: var(--if-muted);
+  text-decoration: none;
+  transition: color var(--if-d-micro) var(--if-e-out);
+}
+.if-link-a::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -4px;
+  height: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--if-cyan);
+  opacity: 0;
+  transition:
+    width var(--if-d-micro) var(--if-e-out),
+    opacity var(--if-d-micro) var(--if-e-out);
+}
+.if-link-a:hover { color: var(--if-graphite); }
+.if-link-a:hover::after { width: 100%; opacity: 1; }
+.if-link-a:focus-visible {
+  outline: 2px solid var(--if-cyan-ink);
+  outline-offset: 4px;
+  border-radius: 3px;
+}
+
+/* ==========================================================================
+   Surfaces
+   ========================================================================== */
+.if-card {
+  position: relative;
+  border: 1px solid var(--if-hairline);
+  border-radius: 20px;
+  background: var(--if-white);
+  box-shadow: var(--if-shadow-sm);
+  transition:
+    transform var(--if-d-base) var(--if-e-out),
+    box-shadow var(--if-d-base) var(--if-e-out),
+    border-color var(--if-d-base) var(--if-e-out);
+}
+.if-card--glass {
+  background: var(--if-glass);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+}
+.if-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4375rem 0.8125rem;
+  border: 1px solid var(--if-hairline);
+  border-radius: 999px;
+  background: var(--if-white);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--if-graphite);
+  white-space: nowrap;
+}
+.if-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--if-silver-400);
+  flex: none;
+}
+.if-chip--on {
+  border-color: var(--if-cyan-line);
+  background: var(--if-cyan-wash);
+}
+.if-chip--on .if-chip__dot { background: var(--if-cyan); }
+
+/* The ambient wash that keeps the AI core "present" behind every section. */
+.if-glow {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(39, 188, 235, 0.16) 0%, rgba(186, 233, 250, 0.09) 38%, transparent 70%);
+  z-index: 0;
+}
+
+.if-grid-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.11) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.11) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 80% 60% at 50% 45%, #000 20%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 45%, #000 20%, transparent 78%);
+}
+
+.if-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ==========================================================================
+   Reduced motion — strip every ambient loop, keep the composition intact.
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .iflow *,
+  .iflow *::before,
+  .iflow *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+  .iflow [data-r] { opacity: 1 !important; transform: none !important; }
+}

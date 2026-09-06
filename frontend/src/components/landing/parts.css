@@ -1,0 +1,241 @@
+/* ==========================================================================
+   IFlowCRM — chrome, hero and the recurring AI core.
+   Depends on the tokens declared in landing.css.
+   ========================================================================== */
+
+/* --- Logo ---------------------------------------------------------------- */
+.if-logo { display: inline-flex; align-items: center; gap: 0.5rem; }
+.if-logo__type {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.14em;
+  font-size: 1.0625rem;
+  letter-spacing: -0.022em;
+}
+.if-logo__type b { font-weight: 650; color: var(--if-graphite); }
+.if-logo__type i {
+  font-style: normal;
+  font-weight: 500;
+  font-size: 0.88em;
+  letter-spacing: 0.08em;
+  color: var(--if-muted);
+}
+.if-logo-dot { transform-origin: 21.9px 12.2px; }
+
+/* --- Navigation ----------------------------------------------------------
+   A hairline that only becomes a surface once the page moves. */
+.if-nav {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 60;
+  border-bottom: 1px solid transparent;
+  transition:
+    background-color var(--if-d-base) var(--if-e-out),
+    border-color var(--if-d-base) var(--if-e-out);
+}
+.if-nav.is-lifted {
+  background: rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(16px) saturate(1.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  border-bottom-color: var(--if-hairline);
+}
+.if-nav__inner {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 1.5rem;
+  height: 68px;
+  max-width: var(--if-shell);
+  margin-inline: auto;
+  padding-inline: var(--if-gutter);
+}
+.if-nav__brand { justify-self: start; text-decoration: none; border-radius: 8px; }
+.if-nav__brand:focus-visible { outline: 2px solid var(--if-cyan-ink); outline-offset: 6px; }
+.if-nav__links { display: flex; gap: 1.75rem; justify-self: center; font-size: 0.875rem; }
+.if-nav__actions { display: flex; align-items: center; gap: 1rem; justify-self: end; }
+.if-nav__login { font-size: 0.875rem; }
+.if-nav__burger {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--if-hairline);
+  border-radius: 10px;
+  background: var(--if-white);
+  color: var(--if-graphite);
+  cursor: pointer;
+}
+.if-nav__burger:focus-visible { outline: 2px solid var(--if-cyan-ink); outline-offset: 3px; }
+.if-nav__sheet[hidden] { display: none; }
+.if-nav__sheet {
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem var(--if-gutter) 1.25rem;
+  /* Fully opaque: the hero sits directly behind it and any translucency makes
+     the menu labels compete with the headline. */
+  background: var(--if-white);
+  border-bottom: 1px solid var(--if-hairline);
+  box-shadow: var(--if-shadow-md);
+}
+.if-nav__sheet a {
+  padding: 0.875rem 0.25rem;
+  border-bottom: 1px solid var(--if-silver-50);
+  color: var(--if-graphite);
+  text-decoration: none;
+  font-size: 1rem;
+}
+
+/* --- Hero ---------------------------------------------------------------- */
+.if-hero {
+  position: relative;
+  min-height: 100svh;
+  display: flex;
+  align-items: center;
+  padding-block: clamp(7rem, 14vh, 9.5rem) clamp(3.5rem, 8vh, 5.5rem);
+  overflow: clip;
+}
+.if-hero__inner {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+  align-items: center;
+  gap: clamp(1.75rem, 3vw, 3rem);
+  width: 100%;
+}
+.if-hero__copy {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(1.125rem, 1.8vw, 1.625rem);
+  max-width: 37rem;
+}
+.if-hero__mask { display: block; overflow: hidden; padding-bottom: 0.055em; }
+.if-hero__line { display: block; will-change: transform, opacity; }
+.if-hero__title em { font-style: normal; font-weight: 600; }
+.if-hero__lead { max-width: 33rem; }
+.if-hero__cta { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.25rem; }
+.if-hero__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6875rem;
+  margin: 0.375rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--if-faint);
+}
+.if-hero__meta i { width: 3px; height: 3px; border-radius: 50%; background: var(--if-silver-300); }
+
+.if-hero__stage { position: relative; display: flex; justify-content: center; }
+/* The rendered plate and the drawn orbits move by different amounts, which is
+   what turns an 8px cursor nudge into depth rather than a slide. */
+.if-hero__visual {
+  position: relative;
+  width: 100%;
+  max-width: 46rem;
+  aspect-ratio: 1360 / 1153;
+  transform: translate3d(calc(var(--if-px) * 3px), calc(var(--if-py) * 2px), 0);
+}
+.if-hero__glow { left: 50%; top: 47%; width: 118%; aspect-ratio: 1; transform: translate(-50%, -50%); }
+.if-hero__plate {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  will-change: opacity, transform;
+}
+.if-hero__rig {
+  position: absolute;
+  left: 50.6%;
+  top: 49.2%;
+  width: 88%;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  transform: translate3d(calc(var(--if-px) * 8px), calc(var(--if-py) * 6px), 0) rotate(calc(var(--if-px) * 0.8deg));
+}
+.if-hero__orbits { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+.if-hero__spark,
+.if-core__spark {
+  position: absolute;
+  left: calc(50% - 7px);
+  top: calc(50% - 7px);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, #7bdcf8 34%, #27bceb 60%, rgba(39, 188, 235, 0) 74%);
+  box-shadow: 0 0 24px 7px rgba(39, 188, 235, 0.42);
+}
+html.iflow-motion .if-hero__spark { animation: if-pulse 3.8s var(--if-e-inout) 2.8s infinite; }
+html.iflow-motion .if-core__spark { animation: if-pulse 3.8s var(--if-e-inout) 2.4s infinite; }
+@keyframes if-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.24); opacity: 0.8; }
+}
+
+.if-hero__scroll {
+  position: absolute;
+  left: 50%;
+  bottom: 1.5rem;
+  translate: -50% 0;
+  z-index: 2;
+  display: grid;
+  place-items: start center;
+  width: 22px;
+  height: 34px;
+  padding-top: 7px;
+  border: 1px solid var(--if-hairline-strong);
+  border-radius: 999px;
+}
+.if-hero__scroll i { width: 3px; height: 6px; border-radius: 2px; background: var(--if-cyan); }
+html.iflow-motion .if-hero__scroll i { animation: if-scrolldot 2.4s var(--if-e-inout) infinite; }
+@keyframes if-scrolldot {
+  0%, 100% { transform: translateY(0); opacity: 0.35; }
+  45% { transform: translateY(11px); opacity: 1; }
+}
+.if-hero__scroll:focus-visible { outline: 2px solid var(--if-cyan-ink); outline-offset: 4px; }
+
+/* --- AI core, the recurring object --------------------------------------- */
+.if-core { position: relative; width: var(--if-core-size); aspect-ratio: 1; flex: none; }
+.if-core__halo {
+  position: absolute;
+  inset: -14%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(39, 188, 235, 0.13) 0%, rgba(186, 233, 250, 0.07) 42%, transparent 70%);
+}
+.if-core__field {
+  position: absolute;
+  inset: 0;
+  transform: translate3d(calc(var(--if-px) * 8px), calc(var(--if-py) * 6px), 0) rotate(calc(var(--if-px) * 1deg));
+}
+.if-core__canvas,
+.if-core__orbits { position: absolute; inset: 0; width: 100%; height: 100%; }
+.if-core__orbits { overflow: visible; }
+.if-core__body { position: absolute; inset: 18%; width: 64%; height: 64%; object-fit: contain; }
+
+.if-orbit { transform-origin: 220px 220px; }
+html.iflow-motion .if-orbit--a { animation: if-spin 74s linear infinite; }
+html.iflow-motion .if-orbit--b { animation: if-spin 104s linear infinite reverse; }
+html.iflow-motion .if-orbit--c { animation: if-spin 158s linear infinite; }
+@keyframes if-spin { to { transform: rotate(360deg); } }
+
+/* --- Chrome responsive ---------------------------------------------------- */
+@media (max-width: 1080px) {
+  .if-nav__links, .if-nav__login { display: none; }
+  .if-nav__burger { display: inline-flex; }
+  .if-nav__inner { grid-template-columns: 1fr auto; }
+
+  .if-hero { min-height: auto; padding-block: 7rem 3rem; }
+  .if-hero__inner { grid-template-columns: minmax(0, 1fr); gap: clamp(2.5rem, 6vw, 4rem); }
+  .if-hero__copy, .if-hero__lead { max-width: 40rem; }
+  .if-hero__visual { max-width: 34rem; margin-inline: auto; }
+  .if-hero__scroll { display: none; }
+}
+@media (max-width: 640px) {
+  .if-nav__inner { height: 60px; }
+  .if-hero { padding-block: 6rem 2.5rem; }
+  .if-hero__cta { flex-direction: column; align-items: stretch; }
+  .if-hero__cta .if-btn { width: 100%; }
+  .if-hero__visual { max-width: 26rem; }
+}

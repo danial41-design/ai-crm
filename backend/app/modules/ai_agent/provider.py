@@ -291,6 +291,120 @@ async def _call_openrouter(
         raise AIProviderUnavailable(f"Failed to parse OpenRouter response: {err}") from err
 
 
+def claude_schema(node: Any) -> Any:
+    """Sanitize schema for Anthropic Claude tools input_schema."""
+    if isinstance(node, dict):
+        cleaned = {
+            key: claude_schema(value)
+            for key, value in node.items()
+            if key not in {"$schema"}
+        }
+        if "type" not in cleaned and "properties" in cleaned:
+            cleaned["type"] = "object"
+        return cleaned
+    if isinstance(node, list):
+        return [claude_schema(item) for item in node]
+    return node
+
+
+async def _call_claude(
+    *,
+    instructions: str,
+    user_input: str,
+    name: str,
+    schema: dict[str, Any],
+    max_output_tokens: int | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    api_key = settings.claude_api_key or settings.anthropic_api_key
+    if not api_key:
+        raise AIProviderUnavailable(
+            "AI_PROVIDER=claude but CLAUDE_API_KEY (or ANTHROPIC_API_KEY) is not configured"
+        )
+
+    model_name = settings.claude_model or settings.anthropic_model or "claude-haiku-4-5"
+    if model:
+        m = model.lower()
+        if any(prefix in m for prefix in ("claude", "haiku", "sonnet", "opus")):
+            model_name = model
+
+    tool_name = re.sub(r"[^a-zA-Z0-9_-]", "_", name)[:64] or "structured_output"
+    sanitized_schema = claude_schema(schema)
+    if isinstance(sanitized_schema, dict) and sanitized_schema.get("type") != "object":
+        sanitized_schema = {"type": "object", "properties": {"result": sanitized_schema}}
+
+    payload: dict[str, Any] = {
+        "model": model_name,
+        "max_tokens": max_output_tokens or 4096,
+        "messages": [
+            {"role": "user", "content": user_input},
+        ],
+        "tools": [
+            {
+                "name": tool_name,
+                "description": f"Output schema for {name}",
+                "input_schema": sanitized_schema,
+            }
+        ],
+        "tool_choice": {"type": "tool", "name": tool_name},
+    }
+    if instructions:
+        payload["system"] = instructions
+
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+
+    async with httpx.AsyncClient(timeout=settings.claude_timeout_seconds) as client:
+        response = await client.post(
+            "https://api.anthropic.com/v1/messages",
+            headers=headers,
+            json=payload,
+        )
+
+    if response.status_code >= 400:
+        raise AIProviderUnavailable(
+            f"Claude API returned {response.status_code}: {response.text[:800]}"
+        )
+
+    body = response.json()
+    for block in body.get("content", []):
+        if block.get("type") == "tool_use":
+            tool_input = block.get("input")
+            if isinstance(tool_input, dict) and all(isinstance(k, str) for k in tool_input):
+                return tool_input
+            if isinstance(tool_input, str):
+                try:
+                    parsed = json.loads(tool_input)
+                    if isinstance(parsed, dict) and all(isinstance(k, str) for k in parsed):
+                        return parsed
+                except Exception:
+                    pass
+
+    for block in body.get("content", []):
+        if block.get("type") == "text":
+            text = (block.get("text") or "").strip()
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+            if "```json" in text:
+                text = text.split("```json", 1)[1].split("```", 1)[0].strip()
+            elif "```" in text:
+                text = text.split("```", 1)[1].split("```", 1)[0].strip()
+            start_idx = text.find("{")
+            end_idx = text.rfind("}")
+            if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+                text = text[start_idx : end_idx + 1]
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict) and all(isinstance(k, str) for k in parsed):
+                    return parsed
+            except Exception:
+                pass
+
+    raise AIProviderUnavailable("Claude did not return structured output")
+
+
 async def structured_response(
     *,
     instructions: str,
@@ -300,15 +414,22 @@ async def structured_response(
     max_output_tokens: int | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
-    """``model`` overrides ``settings.openai_model`` for one call.
+    """``model`` overrides default model for one call.
 
-    Only meaningful on the OpenAI branch: a caller that wants a stronger reasoning
-    model for a specific structured task (e.g. reading a whole CSV sample and a
-    business description at once) can ask for it without changing the tenant-wide
-    default every other AI feature uses. ``max_output_tokens`` caps a client-facing
-    draft; most structured-plan callers leave it unset.
+    Caller that wants a stronger reasoning model for a specific structured task can
+    ask for it without changing the tenant-wide default.
+    ``max_output_tokens`` caps a client-facing draft; most structured-plan callers leave it unset.
     """
     provider = settings.resolved_ai_provider
+    if provider in {"claude", "anthropic"}:
+        return await _call_claude(
+            instructions=instructions,
+            user_input=user_input,
+            name=name,
+            schema=schema,
+            max_output_tokens=max_output_tokens,
+            model=model,
+        )
     if provider == "openrouter":
         if not (settings.openrouter_api_key or settings.openai_api_key):
             raise AIProviderUnavailable(
