@@ -2,6 +2,9 @@ import type { Config } from "tailwindcss";
 
 export default {
   content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
+  // The theme is an attribute stamped before first paint, not a media query:
+  // the operator's choice has to beat the OS setting.
+  darkMode: ["selector", '[data-theme="dark"]'],
   theme: {
     extend: {
       colors: {
@@ -19,6 +22,10 @@ export default {
         fg: "var(--fg)",
         heading: "var(--fg-heading)",
         muted: "var(--muted)",
+        faint: "var(--faint)",
+        "info-soft": "var(--info-soft)",
+        "info-border": "var(--info-border)",
+        scrim: "var(--scrim)",
         accent: "var(--accent)",
         "accent-soft": "var(--accent-soft)",
         "accent-border": "var(--accent-border)",
@@ -37,6 +44,11 @@ export default {
       boxShadow: {
         panel: "var(--shadow-panel)",
         raised: "var(--shadow-raised)",
+        pop: "var(--shadow-pop)",
+      },
+      transitionTimingFunction: {
+        // Apple's sheet curve. Used for anything that changes position or size.
+        spring: "cubic-bezier(.32,.72,0,1)",
       },
       fontFamily: {
         // The source design loads a display face but sets the system stack on
