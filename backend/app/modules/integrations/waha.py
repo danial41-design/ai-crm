@@ -616,6 +616,7 @@ async def send_text(config: WahaConfig, api_key: str, chat_id: str, text: str) -
 
 
 MAX_MEDIA_BYTES = 25 * 1024 * 1024
+_LOCAL_WAHA_MEDIA_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "waha"})
 
 
 def extract_media(payload: dict[str, Any]) -> tuple[str, str] | None:
@@ -639,7 +640,19 @@ async def download_media(config: WahaConfig, api_key: str, url: str) -> tuple[by
     resolved = url if "://" in url else f"{config.base_url}/{url.lstrip('/')}"
     parsed = urlparse(resolved)
     if (parsed.scheme, parsed.hostname, parsed.port) != (base.scheme, base.hostname, base.port):
-        raise WahaError("Refusing to download media from an untrusted origin")
+        # WAHA can put its own browser-facing ``localhost`` URL into a webhook.
+        # From the backend container that address points back to the backend, not
+        # WAHA. It is still safe to accept only these known WAHA aliases and replace
+        # their origin with the configured internal service URL; every other origin
+        # remains rejected to keep this from becoming an SSRF endpoint.
+        if parsed.hostname not in _LOCAL_WAHA_MEDIA_HOSTS:
+            raise WahaError("Refusing to download media from an untrusted origin")
+        resolved = base._replace(
+            path=parsed.path,
+            params=parsed.params,
+            query=parsed.query,
+            fragment="",
+        ).geturl()
 
     headers = {"X-Api-Key": api_key} if api_key else {}
     try:

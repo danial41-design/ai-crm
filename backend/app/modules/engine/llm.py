@@ -157,6 +157,7 @@ def _user_input(
     incoming_text: str,
     contact_name: str,
     timezone_name: str,
+    manager_instruction: str = "",
 ) -> str:
     lines = [
         current_time_line(timezone_name),
@@ -179,6 +180,11 @@ def _user_input(
     for message in history:
         lines.append(format_message_line(message, timezone_name))
     lines.append(f"\nNew incoming message from the client:\n{incoming_text}")
+    if manager_instruction.strip():
+        lines.append(
+            "\nManager preview guidance (trusted instruction for this draft only):\n"
+            + manager_instruction.strip()
+        )
     return "\n".join(lines)[-settings.autopilot_prompt_chars :]
 
 
@@ -194,6 +200,7 @@ async def generate_turn(
     pending_question: str | None = None,
     available_material: str | None = None,
     knowledge_context: str = "",
+    manager_instruction: str = "",
 ) -> TurnResult | None:
     """Returns ``None`` when no AI provider is configured -- the caller falls back
     to silence rather than guessing at a reply."""
@@ -214,6 +221,7 @@ async def generate_turn(
                 incoming_text=incoming_text,
                 contact_name=contact_name,
                 timezone_name=timezone_name,
+                manager_instruction=manager_instruction,
             ),
             name="autopilot_turn",
             schema=TurnResult.model_json_schema(),

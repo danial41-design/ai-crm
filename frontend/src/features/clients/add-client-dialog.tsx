@@ -1,7 +1,7 @@
 "use client";
 
 import { Loader2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { Stage } from "@/lib/contracts";
 
@@ -23,6 +23,22 @@ export function AddClientDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [stageId, setStageId] = useState(stages[0]?.id ?? "");
+  const [firstTouchMode, setFirstTouchMode] = useState<"queue" | "now">("queue");
+  const [queueTime, setQueueTime] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!stageId) return;
+    let current = true;
+    void api<{ scheduled_for: string }>(`/leads/first-touch-preview?stage_id=${encodeURIComponent(stageId)}`)
+      .then((result) => {
+        if (current) setQueueTime(result.scheduled_for);
+      })
+      .catch(() => {
+        if (current) setQueueTime(null);
+      });
+    return () => { current = false; };
+  }, [stageId]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -32,7 +48,6 @@ export function AddClientDialog({
     const phone = String(form.get("phone") ?? "").trim();
     const email = String(form.get("email") ?? "").trim();
     const source = String(form.get("source") ?? "").trim();
-    const stageId = String(form.get("stage_id") ?? "").trim();
     const notes = String(form.get("notes") ?? "").trim();
     if (!title || !stageId) return;
 
@@ -57,6 +72,7 @@ export function AddClientDialog({
             ...(source ? { source } : {}),
             ...(notes ? { notes } : {}),
           },
+          first_touch_mode: firstTouchMode,
         }),
       });
       onCreated();
@@ -114,7 +130,7 @@ export function AddClientDialog({
             <span className="mb-1.5 block text-[12px] font-semibold text-muted">
               Начальный этап
             </span>
-            <select name="stage_id" required defaultValue={stages[0]?.id} className={field}>
+            <select name="stage_id" required value={stageId} onChange={(event) => setStageId(event.target.value)} className={field}>
               {stages.map((stage) => (
                 <option key={stage.id} value={stage.id}>
                   {stage.name}
@@ -129,6 +145,41 @@ export function AddClientDialog({
               Нужен, чтобы писать клиенту из раздела «Сообщения».
             </span>
           </label>
+          <fieldset className="space-y-2 rounded-xl border border-line bg-subtle p-3">
+            <legend className="px-1 text-[12px] font-semibold text-muted">Первое касание</legend>
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg p-1 text-[13px] text-fg">
+              <input
+                type="radio"
+                name="first_touch_mode"
+                value="queue"
+                checked={firstTouchMode === "queue"}
+                onChange={() => setFirstTouchMode("queue")}
+              />
+              <span>
+                <b className="font-semibold">Поставить в очередь</b>
+                <span className="mt-0.5 block text-[11px] text-muted">
+                  {queueTime
+                    ? `Первое касание: ${new Date(queueTime).toLocaleString("ru-RU")}`
+                    : "Рассчитываем время первого касания…"}
+                </span>
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg p-1 text-[13px] text-fg">
+              <input
+                type="radio"
+                name="first_touch_mode"
+                value="now"
+                checked={firstTouchMode === "now"}
+                onChange={() => setFirstTouchMode("now")}
+              />
+              <span>
+                <b className="font-semibold">Написать сейчас</b>
+                <span className="mt-0.5 block text-[11px] text-muted">
+                  Клиент займёт первый слот, а автоматическая очередь сдвинется дальше.
+                </span>
+              </span>
+            </label>
+          </fieldset>
           <label className="block">
             <span className="mb-1.5 block text-[12px] font-semibold text-muted">Email</span>
             <input name="email" type="email" className={field} />

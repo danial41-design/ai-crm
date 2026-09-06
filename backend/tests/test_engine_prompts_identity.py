@@ -63,6 +63,32 @@ def test_first_contact_prompt_requires_an_honest_cold_opening() -> None:
     assert "Стоматология: имплантация и лечение" in instructions
 
 
+def test_first_contact_prompt_uses_approved_sender_and_industry_personalization() -> None:
+    instructions = touch_module._instructions(
+        STAGE,
+        0,
+        3,
+        is_first_contact=True,
+        business_context="Продаём IFlowCRM",
+        sender_name="Даниял",
+    )
+    assert "Даниял" in instructions
+    assert "Introduce yourself" in instructions
+    assert "prospect's activity" in instructions
+    assert "Как вы относитесь к автоматизации?" in instructions
+
+
+def test_primary_business_activity_reads_only_okved_note() -> None:
+    notes = (
+        "Основной ОКЭД: Производство пластмассовых упаковок для товаров\n"
+        "Дата основания: 02.08.2010\n"
+        "Юридический адрес: Астана"
+    )
+    assert touch_module._primary_business_activity(notes) == (
+        "Производство пластмассовых упаковок для товаров"
+    )
+
+
 def test_reminder_prompt_also_forbids_self_introduction() -> None:
     instructions = touch_module._instructions(
         STAGE,
@@ -71,7 +97,7 @@ def test_reminder_prompt_also_forbids_self_introduction() -> None:
         is_first_contact=False,
         business_context="",
     )
-    assert "name the business" in instructions.casefold()
+    assert "do not introduce yourself again" in instructions.casefold()
 
 
 def test_an_available_material_tells_the_model_it_will_be_attached() -> None:
@@ -117,7 +143,10 @@ def test_touch_user_input_carries_message_timestamps_and_current_time() -> None:
         known_facts={},
         history=[message],
         contact_name="Айгуль",
+        lead_title='ТОО "Пример"',
+        business_activity="Производство упаковки",
         timezone_name="Asia/Almaty",
     )
     assert "Current date/time" in user_input
     assert "2026-08-24 15:00" in user_input
+    assert "Производство упаковки" in user_input

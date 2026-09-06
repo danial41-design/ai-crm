@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -52,6 +53,16 @@ class TurnOutcome:
     trigger: str = ""
     reply_sent: bool = False
     stage_moved: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedTurnReply:
+    trigger: str
+    rule: Any
+    stop_conversation: bool
+    reply_text: str | None
+    attach_material: bool
+    conditions: list[str]
 
 
 async def _load_or_reset_state(
@@ -99,6 +110,62 @@ async def _next_stage(
         )
     candidates = sorted((await session.execute(stmt)).scalars(), key=lambda stage: stage.position)
     return next((s for s in candidates if s.position > current.position), None)
+
+
+async def resolve_turn_reply(
+    session: AsyncSession,
+    organization_id: UUID,
+    contact: Contact,
+    config: Any,
+    llm_result: TurnResult,
+    *,
+    material_title: str | None = None,
+) -> ResolvedTurnReply:
+    """Resolve a classified model result through the stage's real scenario rules.
+
+    Both live execution and the manager preview call this function. Keeping this
+    decision pure apart from template lookup prevents a preview from silently using
+    different stop, template, or attachment behavior than the autopilot.
+    """
+    trigger = llm_result.trigger
+    rule = config.scenario_for(trigger)
+    stop_conversation = trigger in SAFETY_TRIGGERS or (
+        rule is not None and rule.action.value in {"stop", "reply_stop", "handoff"}
+    )
+    conditions = [f"Классификация входящего сообщения: «{trigger}»"]
+    if rule is not None and rule.event_description:
+        conditions.append(f"Событие клиента: {rule.event_description}")
+
+    reply_text: str | None = None
+    attach_material = False
+    if stop_conversation:
+        conditions.append("Сработал защитный триггер — диалог остановлен, ИИ поставлен на паузу")
+        if rule is not None and rule.action.value == "reply_stop":
+            reply_text = (rule.instruction or llm_result.reply or "").strip() or None
+    elif rule is not None and rule.action.value == "silent":
+        conditions.append(f"Правило сценария для «{trigger}»: промолчать")
+    elif rule is not None and rule.action.value == "send_template":
+        conditions.append(f"Правило сценария для «{trigger}»: отправить шаблон")
+        reply_text = await render_template(session, organization_id, rule.template, contact)
+    elif rule is None or rule.sends_message:
+        conditions.append(
+            f"Правило сценария для «{trigger}»: свободный ответ ИИ"
+            if rule is not None
+            else f"Нет правила для «{trigger}» — свободный ответ ИИ по стратегии этапа"
+        )
+        reply_text = (llm_result.reply or "").strip() or None
+        attach_material = True
+
+    if material_title and attach_material:
+        conditions.append(f"Найден и приложен материал «{material_title}» по запросу клиента")
+    return ResolvedTurnReply(
+        trigger=trigger,
+        rule=rule,
+        stop_conversation=stop_conversation,
+        reply_text=reply_text,
+        attach_material=attach_material,
+        conditions=conditions,
+    )
 
 
 async def run_turn(
@@ -251,46 +318,20 @@ async def run_turn(
             session, organization_id, contact_id=lead.contact_id, lead_id=lead.id
         )
 
-    trigger = llm_result.trigger
-    rule = config.scenario_for(trigger)
-    # A safety trigger ends the conversation whether or not this stage declared a rule
-    # for it -- which is what SAFETY_TRIGGERS documents. Relying on the rule alone meant
-    # a stage that simply never configured one kept selling to someone who had just
-    # refused, and advanced their card besides.
-    stop_conversation = trigger in SAFETY_TRIGGERS or (
-        rule is not None and rule.action.value in {"stop", "reply_stop", "handoff"}
+    resolved = await resolve_turn_reply(
+        session,
+        organization_id,
+        contact,
+        config,
+        llm_result,
+        material_title=material.title if material else None,
     )
-
-    conditions = [f"Классификация входящего сообщения: «{trigger}»"]
-    if rule is not None and rule.event_description:
-        conditions.append(f"Событие клиента: {rule.event_description}")
-    reply_text: str | None = None
-    # Only set for the two branches where the model's own free text is what gets
-    # sent -- a safety stop or a fixed template are not the model deciding to hand
-    # out a file, so an incidentally-matched material is not attached there.
-    attach_material = False
-    if stop_conversation:
-        conditions.append("Сработал защитный триггер — диалог остановлен, ИИ поставлен на паузу")
-        if rule is not None and rule.action.value == "reply_stop":
-            reply_text = (rule.instruction or llm_result.reply or "").strip() or None
-    elif rule is not None and rule.action.value == "silent":
-        conditions.append(f"Правило сценария для «{trigger}»: промолчать")
-        reply_text = None
-    else:
-        if rule is not None and rule.action.value == "send_template":
-            conditions.append(f"Правило сценария для «{trigger}»: отправить шаблон")
-            reply_text = await render_template(session, organization_id, rule.template, contact)
-        elif rule is None or rule.sends_message:
-            conditions.append(
-                f"Правило сценария для «{trigger}»: свободный ответ ИИ"
-                if rule is not None
-                else f"Нет правила для «{trigger}» — свободный ответ ИИ по стратегии этапа"
-            )
-            reply_text = (llm_result.reply or "").strip() or None
-            attach_material = True
-
-    if material is not None and attach_material:
-        conditions.append(f"Найден и приложен материал «{material.title}» по запросу клиента")
+    trigger = resolved.trigger
+    rule = resolved.rule
+    stop_conversation = resolved.stop_conversation
+    reply_text = resolved.reply_text
+    attach_material = resolved.attach_material
+    conditions = resolved.conditions
 
     reply_sent = False
     if reply_text and material is not None and attach_material:

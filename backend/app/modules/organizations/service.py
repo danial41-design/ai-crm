@@ -32,6 +32,28 @@ async def update_autopilot_settings(
         raise ValueError("organization not found")
     before = read_autopilot_settings(organization.settings)
     organization.settings = write_autopilot_settings(organization.settings, config)
+    timing_changed = (
+        before.ai_enabled != config.ai_enabled
+        or before.active_hours != config.active_hours
+        or before.send_pause_min_minutes != config.send_pause_min_minutes
+        or before.send_pause_max_minutes != config.send_pause_max_minutes
+    )
+    if config.ai_enabled and timing_changed:
+        # A stale throttle from the old cadence must not hold the rebuilt queue
+        # hostage after the owner narrows hours or changes the random interval.
+        runtime_state = dict((organization.settings or {}).get(_STATE_KEY) or {})
+        runtime_state.pop("next_send_at", None)
+        organization.settings = {
+            **(organization.settings or {}),
+            _STATE_KEY: runtime_state,
+        }
+        from app.modules.engine.schedule import requeue_organization_touches
+
+        await requeue_organization_touches(
+            session,
+            organization,
+            reason="Общие настройки автопилота изменены; очередь пересчитана",
+        )
     add_audit(
         session,
         actor,
@@ -61,10 +83,16 @@ async def update_current(
         "timezone": organization.timezone,
         "currency": organization.currency,
         "business_type": organization.business_type,
+        "ai_sender_name": read_autopilot_settings(organization.settings).sender_name,
     }
     values = data.model_dump()
+    sender_name = values.pop("ai_sender_name", "")
     for field, value in values.items():
         setattr(organization, field, value)
+    autopilot = read_autopilot_settings(organization.settings)
+    organization.settings = write_autopilot_settings(
+        organization.settings, autopilot.model_copy(update={"sender_name": sender_name})
+    )
     add_audit(
         session,
         actor,
@@ -131,6 +159,7 @@ async def claim_send_slot(session: AsyncSession, organization: Organization) -> 
 
 
 def serialize_current(organization: Organization) -> dict[str, Any]:
+    autopilot = read_autopilot_settings(organization.settings)
     return {
         "id": str(organization.id),
         "name": organization.name,
@@ -139,5 +168,6 @@ def serialize_current(organization: Organization) -> dict[str, Any]:
         "timezone": organization.timezone,
         "currency": organization.currency,
         "business_type": organization.business_type,
-        "autopilot": read_autopilot_settings(organization.settings).model_dump(mode="json"),
+        "ai_sender_name": autopilot.sender_name,
+        "autopilot": autopilot.model_dump(mode="json"),
     }

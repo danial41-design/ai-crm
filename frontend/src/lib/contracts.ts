@@ -175,8 +175,6 @@ export type ScenarioNextAction =
 export type FollowupDefaults = {
   followup_delay_minutes: number;
   progressive_intervals_days: number[];
-  progressive_final_wait_days: number;
-  delete_after_progressive: boolean;
 };
 
 export type TransitionRules = {

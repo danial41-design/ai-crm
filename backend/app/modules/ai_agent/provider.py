@@ -3,8 +3,11 @@ import re
 from typing import Any
 
 import httpx
+import structlog
 
 from app.core.config import settings
+
+logger = structlog.get_logger(__name__)
 
 
 class AIProviderUnavailable(RuntimeError):
@@ -308,6 +311,15 @@ async def structured_response(
     default every other AI feature uses. ``max_output_tokens`` caps a client-facing
     draft; most structured-plan callers leave it unset.
     """
+    if settings.ai_log_prompts:
+        logger.info(
+            "ai_prompt",
+            operation=name,
+            provider=settings.resolved_ai_provider,
+            model=model,
+            instructions=instructions,
+            user_input=user_input,
+        )
     provider = settings.resolved_ai_provider
     if provider == "openrouter":
         if not (settings.openrouter_api_key or settings.openai_api_key):

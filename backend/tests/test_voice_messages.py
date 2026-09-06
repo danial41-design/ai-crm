@@ -127,6 +127,42 @@ async def test_download_media_accepts_a_relative_path() -> None:
     assert content_type == "audio/ogg"
 
 
+async def test_download_media_rewrites_waha_localhost_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = waha.WahaConfig("http://waha.internal:3000", "default")
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "audio/ogg"}
+
+        async def aiter_bytes(self) -> Any:
+            yield b"voice"
+
+    class FakeStream:
+        async def __aenter__(self) -> FakeResponse:
+            return FakeResponse()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    class FakeClient:
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        def stream(self, method: str, url: str, headers: dict[str, str]) -> FakeStream:
+            assert url == "http://waha.internal:3000/api/files/voice.ogg?download=1"
+            return FakeStream()
+
+    monkeypatch.setattr(waha.httpx, "AsyncClient", lambda *, timeout: FakeClient())
+    data, content_type = await waha.download_media(
+        config, "secret", "http://localhost:3000/api/files/voice.ogg?download=1"
+    )
+    assert data == b"voice"
+    assert content_type == "audio/ogg"
+
+
 async def test_download_media_enforces_the_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     config = waha.WahaConfig("http://waha.internal:3000", "default")
     monkeypatch.setattr(waha, "MAX_MEDIA_BYTES", 4)

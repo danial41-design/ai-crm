@@ -252,12 +252,13 @@ def default_stage_config(name: str, stage_type: str = "OPEN") -> StageConfig:
             ),
         ),
     ]
+    delay_hours = 72 if name == "Новые" else 48
     return StageConfig(
         goal=GOALS[name],
         questions_enabled=True,
         scenarios=rules,
         transition=TransitionRules(on_complete="stay", require_all_fields=False),
-        touch=TouchPolicy(enabled=True, delay_hours=24, max_touches=3),
+        touch=TouchPolicy(enabled=True, delay_hours=delay_hours, max_touches=60),
     )
 
 

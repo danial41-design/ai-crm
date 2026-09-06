@@ -316,7 +316,7 @@ class TouchPolicy(BaseModel):
     sequence_days: list[int] = Field(default_factory=list, max_length=20)
 
     #: Follow-ups per stage. ``0`` means the agent only ever replies.
-    max_touches: int = Field(default=3, ge=0, le=20)
+    max_touches: int = Field(default=60, ge=0, le=365)
 
     #: Local-time window in which the agent stays quiet, as ``[start, end]``.
     #: ``[22, 9]`` wraps midnight and is the common case.

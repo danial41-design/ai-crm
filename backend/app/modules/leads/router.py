@@ -9,6 +9,7 @@ from app.modules.leads.schemas import (
     LeadAttentionControl,
     LeadClientCreate,
     LeadCreate,
+    FirstTouchPreview,
     LeadMove,
     LeadOut,
     LeadTouchEventOut,
@@ -20,6 +21,7 @@ from app.modules.leads.schemas import (
 from app.modules.leads.service import (
     clear_lead_attention,
     create_client,
+    get_first_touch_preview,
     create_lead,
     delete_lead,
     get_lead,
@@ -53,6 +55,13 @@ async def create_client_route(
     data: LeadClientCreate, actor: ActorDep, session: SessionDep
 ) -> Lead:
     return await create_client(session, actor, data)
+
+
+@router.get("/first-touch-preview", response_model=FirstTouchPreview)
+async def first_touch_preview_route(
+    stage_id: UUID, actor: ActorDep, session: SessionDep
+) -> dict[str, object]:
+    return await get_first_touch_preview(session, actor, stage_id)
 
 
 @router.get("/{lead_id}", response_model=LeadOut)

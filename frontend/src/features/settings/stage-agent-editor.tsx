@@ -153,8 +153,8 @@ export function StageAgentEditorModal({
         return defaults
           ? "Ждём ответа " + defaults.progressive_intervals_days[0] + " дн. Затем, если клиент молчит, напоминания с паузами " + defaults.progressive_intervals_days.join(" → ") +
             " дн. Первое число — ожидание после ответа ИИ, остальные — после успешной отправки. " +
-            "После последнего ждём ещё " + defaults.progressive_final_wait_days + " дн., затем " + (defaults.delete_after_progressive ? "удаляем лид по общей настройке." : "сохраняем лид в архиве с историей.")
-          : "Интервалы, срок ожидания и удаление задаются в общих настройках.";
+            "После последнего интервала без ответа лид удаляется сразу."
+          : "Интервалы прогрессивной цепочки задаются в общих настройках; после последнего лид удаляется сразу.";
       case "client_time":
         return "До даты клиента не пишем. Если дата непонятна — в карточке и фильтре появится «Нужно уточнить дату». " + continuation;
       case "transition":
@@ -223,7 +223,7 @@ export function StageAgentEditorModal({
               <input type="checkbox" checked={config.touch.enabled} onChange={(e) => update({ touch: { ...config.touch, enabled: e.target.checked } })} />Плановые касания
             </label>
             <label className={`${label} min-w-48`}>Остановиться после напоминаний
-              <input type="number" min={0} max={20} value={config.touch.max_touches}
+              <input type="number" min={0} max={365} value={config.touch.max_touches}
                 onChange={(e) => update({ touch: { ...config.touch, max_touches: Number(e.target.value) } })} className={field} />
             </label>
             <p className="basis-full text-[12px] text-muted">Автоответы отвечают на входящие сообщения. Плановые касания пишут первыми по интервалу этапа. Это независимые переключатели.</p>
@@ -306,7 +306,7 @@ export function StageAgentEditorModal({
                   <textarea rows={2} maxLength={2000} value={rule.instruction}
                     onChange={(e) => updateRule(index, { instruction: e.target.value })} className={field} />
                 </label>}
-                <p className={rule.next_action === "progressive" && defaults?.delete_after_progressive ? "text-[12px] text-warn" : "text-[12px] text-muted"}>{describeNext(rule)}</p>
+                <p className="text-[12px] text-muted">{describeNext(rule)}</p>
               </div>;
             })}
             <button type="button" disabled={config.scenarios.length >= vocabulary.limits.scenarios}

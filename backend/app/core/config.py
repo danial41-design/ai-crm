@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     #: Hard ceiling on a generated client message, in tokens. A WhatsApp reply that runs
     #: past this is not truncated politely - it is a prompt that has stopped obeying.
     ai_draft_max_tokens: int = 700
+    #: Development-only diagnostic switch. Prompts contain client and conversation
+    #: data, so production must keep this disabled unless debugging a specific call.
+    ai_log_prompts: bool = False
     #: Bound prompt size and cost for reactive WhatsApp turns.
     autopilot_history_limit: int = 10
     autopilot_prompt_chars: int = 2500

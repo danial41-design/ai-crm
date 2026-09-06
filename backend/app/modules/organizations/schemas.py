@@ -27,6 +27,11 @@ class AutopilotOrgSettings(BaseModel):
     #: single stage's private context.
     business_context: str = Field(default="", max_length=4000)
 
+    #: An owner-approved personal name the bot may use only when opening a new
+    #: cold conversation. Keeping it separate from the free-form business prompt
+    #: prevents the model from mistaking a client name for its own.
+    sender_name: str = Field(default="", max_length=80)
+
     #: Kill switch for every autonomous action -- reactive replies and proactive
     #: sends alike. Off means the AI does nothing anywhere in the organization,
     #: whatever an individual stage is configured to do.
@@ -61,8 +66,11 @@ class AutopilotOrgSettings(BaseModel):
     progressive_intervals_days: list[int] = Field(
         default_factory=lambda: [1, 3, 7, 15, 31, 63, 99], min_length=1, max_length=20
     )
-    progressive_final_wait_days: int = Field(default=7, ge=1, le=99)
-    delete_after_progressive: bool = False
+    # Deprecated input-only fields. They stay here solely so old organization
+    # JSON remains readable, but are never written back or exposed to the UI:
+    # the last progressive interval now ends with deletion immediately.
+    progressive_final_wait_days: int = Field(default=0, ge=0, le=99, exclude=True)
+    delete_after_progressive: bool = Field(default=True, exclude=True)
 
     @model_validator(mode="after")
     def _check(self) -> AutopilotOrgSettings:
@@ -95,6 +103,7 @@ class OrganizationUpdate(BaseModel):
     timezone: str = Field(min_length=1, max_length=64)
     currency: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     business_type: str = Field(min_length=1, max_length=120)
+    ai_sender_name: str = Field(default="", max_length=80)
 
     @model_validator(mode="after")
     def _timezone_exists(self) -> "OrganizationUpdate":
