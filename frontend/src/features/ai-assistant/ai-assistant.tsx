@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, CheckCircle2, Clock3, Loader2, Minus, Paperclip, Plus, Send, ShieldAlert, Wrench, XCircle } from "lucide-react";
+import { Bot, CheckCircle2, Loader2, Minus, Paperclip, Plus, Send, ShieldAlert, Wrench, XCircle } from "lucide-react";
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 import { PendingActionModal } from "@/components/pending-action-modal";
 import { api, readExecutionStream, type ServerEvent } from "@/lib/api";
@@ -408,39 +408,37 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
                 Если рабочее окно закончится, очередь продолжится завтра с указанного времени.
               </p>
 
-              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <div className="mt-4 grid grid-cols-1 gap-5">
                 <div>
                   <p className="mb-2 text-xs font-semibold text-fg">Время отправки</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="relative block">
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block min-w-0">
                       <span className="mb-1 block text-[11px] text-muted">С</span>
                       <input
                         type="time"
                         step={3600}
                         value={sendFrom}
                         onChange={(event) => setSendFrom(event.target.value)}
-                        className="w-full rounded-xl border border-line bg-panel px-3 py-2 text-sm text-fg outline-none focus:border-line-strong"
+                        className="h-11 w-full min-w-0 rounded-xl border border-line bg-panel px-3 text-sm tabular-nums text-fg outline-none focus:border-line-strong"
                       />
-                      <Clock3 className="pointer-events-none absolute bottom-2.5 right-2.5 text-muted" size={15} />
                     </label>
-                    <label className="relative block">
+                    <label className="block min-w-0">
                       <span className="mb-1 block text-[11px] text-muted">До</span>
                       <input
                         type="time"
                         step={3600}
                         value={sendTo}
                         onChange={(event) => setSendTo(event.target.value)}
-                        className="w-full rounded-xl border border-line bg-panel px-3 py-2 text-sm text-fg outline-none focus:border-line-strong"
+                        className="h-11 w-full min-w-0 rounded-xl border border-line bg-panel px-3 text-sm tabular-nums text-fg outline-none focus:border-line-strong"
                       />
-                      <Clock3 className="pointer-events-none absolute bottom-2.5 right-2.5 text-muted" size={15} />
                     </label>
                   </div>
                 </div>
 
                 <div>
                   <p className="mb-2 text-xs font-semibold text-fg">Интервал между касаниями</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="block">
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block min-w-0">
                       <span className="mb-1 block text-[11px] text-muted">От</span>
                       <span className="flex items-center rounded-xl border border-line bg-panel">
                         <button
@@ -460,7 +458,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
                             const value = Number(event.target.value);
                             setIntervalMin(Math.max(1, Math.min(intervalMax, Number.isFinite(value) ? value : 1)));
                           }}
-                          className="min-w-0 flex-1 bg-transparent text-center text-sm text-fg outline-none"
+                          className="h-11 w-9 shrink-0 bg-transparent text-center text-sm font-semibold tabular-nums text-fg outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                         />
                         <span className="text-[11px] text-muted">мин</span>
                         <button
@@ -473,7 +471,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
                         </button>
                       </span>
                     </label>
-                    <label className="block">
+                    <label className="block min-w-0">
                       <span className="mb-1 block text-[11px] text-muted">До</span>
                       <span className="flex items-center rounded-xl border border-line bg-panel">
                         <button
@@ -493,7 +491,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
                             const value = Number(event.target.value);
                             setIntervalMax(Math.max(intervalMin, Math.min(120, Number.isFinite(value) ? value : intervalMin)));
                           }}
-                          className="min-w-0 flex-1 bg-transparent text-center text-sm text-fg outline-none"
+                          className="h-11 w-9 shrink-0 bg-transparent text-center text-sm font-semibold tabular-nums text-fg outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                         />
                         <span className="text-[11px] text-muted">мин</span>
                         <button

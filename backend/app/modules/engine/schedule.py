@@ -56,9 +56,7 @@ def progressive_plan(settings: AutopilotOrgSettings) -> dict:
         "mode": "progressive",
         "intervals_days": list(settings.progressive_intervals_days),
         "completed": 0,
-        "final_wait_days": settings.progressive_final_wait_days,
-        "delete_after": settings.delete_after_progressive,
-        "awaiting_delete": False,
+        "delete_after": True,
     }
 
 
@@ -143,6 +141,222 @@ async def schedule_import_queue(
                 active_hours=settings.active_hours,
                 timezone_name=timezone_name,
             )
+
+
+async def first_touch_queue_slot(
+    session: AsyncSession,
+    organization: Organization,
+    *,
+    exclude_lead_id: UUID | None = None,
+    now: datetime | None = None,
+) -> datetime:
+    """Return the next free first-contact slot without disturbing the queue."""
+    settings = read_autopilot_settings(organization.settings)
+    current = as_utc(now or utcnow())
+    slot = next_initiative_slot(
+        current, active_hours=settings.active_hours, timezone_name=organization.timezone
+    )
+    filters = [
+        Lead.organization_id == organization.id,
+        Lead.ai_paused.is_(False),
+        Lead.status == "OPEN",
+        LeadAutopilotState.first_touch_at.is_(None),
+        LeadAutopilotState.touch_status == PLANNED,
+        LeadAutopilotState.scheduled_for.is_not(None),
+        LeadAutopilotState.schedule_source != "MANUAL",
+    ]
+    if exclude_lead_id is not None:
+        filters.append(Lead.id != exclude_lead_id)
+    latest = await session.scalar(
+        select(LeadAutopilotState.scheduled_for)
+        .join(Lead, Lead.id == LeadAutopilotState.lead_id)
+        .where(*filters)
+        .order_by(LeadAutopilotState.scheduled_for.desc())
+        .limit(1)
+    )
+    if latest is None or as_utc(latest) < slot:
+        return slot
+    interval = random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
+    return next_initiative_slot(
+        as_utc(latest) + timedelta(minutes=interval),
+        active_hours=settings.active_hours,
+        timezone_name=organization.timezone,
+    )
+
+
+async def schedule_new_first_touch(
+    session: AsyncSession,
+    lead: Lead,
+    stage: PipelineStage,
+    organization: Organization,
+    *,
+    mode: str,
+    now: datetime | None = None,
+) -> LeadAutopilotState:
+    """Put a newly created lead at queue tail or make it the explicit next send."""
+    current = as_utc(now or utcnow())
+    state = await ensure_state(session, lead, stage, now=current)
+    if lead.ai_paused or state.first_touch_at is not None or state.touch_status != PLANNED:
+        return state
+    if mode == "now":
+        # An owner explicitly asked to write now. This lead takes the first slot;
+        # automatic first contacts are shifted behind it, while manually dated
+        # cards remain untouched.
+        state.scheduled_for = current
+        state.next_attempt_at = current
+        state.schedule_source = "MANUAL_NOW"
+        record_event(session, state, "priority_queued", reason="Пользователь выбрал «написать сейчас»")
+        settings = read_autopilot_settings(organization.settings)
+        slot = next_initiative_slot(
+            current + timedelta(
+                minutes=random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
+            ),
+            active_hours=settings.active_hours,
+            timezone_name=organization.timezone,
+        )
+        rows = list(
+            (
+                await session.execute(
+                    select(LeadAutopilotState)
+                    .join(Lead, Lead.id == LeadAutopilotState.lead_id)
+                    .where(
+                        Lead.organization_id == organization.id,
+                        Lead.id != lead.id,
+                        Lead.status == "OPEN",
+                        Lead.ai_paused.is_(False),
+                        LeadAutopilotState.first_touch_at.is_(None),
+                        LeadAutopilotState.touch_status == PLANNED,
+                        LeadAutopilotState.schedule_source != "MANUAL",
+                    )
+                    .order_by(LeadAutopilotState.scheduled_for, Lead.id)
+                )
+            ).scalars()
+        )
+        for queued in rows:
+            queued.scheduled_for = slot
+            queued.next_attempt_at = slot
+            queued.schedule_source = "QUEUE_REBUILD"
+            interval = random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
+            record_event(session, queued, "queue_shifted", reason="Приоритетное касание добавлено перед очередью")
+            slot = next_initiative_slot(
+                slot + timedelta(minutes=interval),
+                active_hours=settings.active_hours,
+                timezone_name=organization.timezone,
+            )
+        return state
+    slot = await first_touch_queue_slot(
+        session, organization, exclude_lead_id=lead.id, now=current
+    )
+    state.scheduled_for = slot
+    state.next_attempt_at = slot
+    state.schedule_source = "MANUAL_QUEUE"
+    record_event(session, state, "queued", reason="Пользователь добавил клиента в общую очередь")
+    return state
+
+
+async def requeue_organization_touches(
+    session: AsyncSession,
+    organization: Organization,
+    *,
+    now: datetime | None = None,
+    overdue_only: bool = False,
+    reason: str,
+) -> int:
+    """Lay pending autonomous touches out again as one paced organization queue.
+
+    A scheduled timestamp is not a promise that the worker will be alive at that
+    exact moment. On a restart, and whenever an owner changes the allowed hours
+    or pacing range, rebuild the queue instead of leaving every old date overdue.
+    Explicit future dates chosen by a person or supplied by a client stay intact;
+    an already missed explicit date joins the recovery queue.
+    """
+    settings = read_autopilot_settings(organization.settings)
+    if not settings.ai_enabled:
+        return 0
+    current = as_utc(now or utcnow())
+    filters = [
+        Lead.organization_id == organization.id,
+        Lead.status == "OPEN",
+        Lead.ai_paused.is_(False),
+        PipelineStage.type == "OPEN",
+        LeadAutopilotState.touch_status == PLANNED,
+    ]
+    if overdue_only:
+        filters.append(
+            or_(
+                LeadAutopilotState.next_attempt_at <= current,
+                LeadAutopilotState.scheduled_for <= current,
+            )
+        )
+    rows = list(
+        (
+            await session.execute(
+                select(Lead, PipelineStage, LeadAutopilotState)
+                .join(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
+                .join(PipelineStage, PipelineStage.id == Lead.stage_id)
+                .where(*filters)
+                .order_by(
+                    LeadAutopilotState.next_attempt_at,
+                    LeadAutopilotState.scheduled_for,
+                    Lead.created_at,
+                    Lead.id,
+                )
+            )
+        ).all()
+    )
+    slot = next_initiative_slot(
+        current, active_hours=settings.active_hours, timezone_name=organization.timezone
+    )
+    requeued = 0
+    for _lead, stage, state in rows:
+        config = read_stage_config(stage.settings)
+        if not config.touch.enabled:
+            continue
+        plan = state.followup_plan or {}
+        is_future_explicit = (
+            state.scheduled_for is not None
+            and as_utc(state.scheduled_for) > current
+            and (state.schedule_source == "MANUAL" or plan.get("mode") == "client_time")
+        )
+        if is_future_explicit:
+            continue
+        interval_minutes = random.randint(
+            settings.send_pause_min_minutes, settings.send_pause_max_minutes
+        )
+        state.scheduled_for = slot
+        state.next_attempt_at = slot
+        state.schedule_source = "QUEUE_REBUILD"
+        record_event(
+            session,
+            state,
+            "queue_rebuilt",
+            reason=f"{reason}; следующий слот через случайные {interval_minutes} мин.",
+        )
+        slot = next_initiative_slot(
+            slot + timedelta(minutes=interval_minutes),
+            active_hours=settings.active_hours,
+            timezone_name=organization.timezone,
+        )
+        requeued += 1
+    return requeued
+
+
+async def recover_overdue_queues(
+    session: AsyncSession, *, now: datetime | None = None
+) -> int:
+    """Recover missed planned work after a worker/server restart without moving future slots."""
+    current = as_utc(now or utcnow())
+    organizations = list((await session.execute(select(Organization))).scalars())
+    recovered = 0
+    for organization in organizations:
+        recovered += await requeue_organization_touches(
+            session,
+            organization,
+            now=current,
+            overdue_only=True,
+            reason="Пропущенные касания возвращены в очередь после запуска планировщика",
+        )
+    return recovered
 
 
 def finish_plan(state: LeadAutopilotState, reason: str) -> None:
@@ -267,16 +481,6 @@ async def finalize_exhausted_lead(
         return None
     org_settings = read_autopilot_settings(organization.settings)
     config = read_stage_config(stage.settings)
-    if state.touch_status == DELETE_PENDING and not org_settings.delete_after_progressive:
-        state.touch_status = ARCHIVE_PENDING
-        state.followup_plan = {**plan, "awaiting_delete": False, "delete_after": False}
-        plan = state.followup_plan
-        record_event(
-            session,
-            state,
-            "archive_planned",
-            reason="Удаление отключено; лид будет сохранён в архиве",
-        )
     if (
         lead.ai_paused
         or lead.status != "OPEN"
@@ -309,17 +513,12 @@ async def finalize_exhausted_lead(
         await schedule_after_inbound(session, lead, stage, latest_reply)
         await session.commit()
         return None
-    delete = (
-        state.touch_status == DELETE_PENDING
-        and plan.get("delete_after")
-        and org_settings.delete_after_progressive
-    )
     session.add(
         AuditLog(
             organization_id=organization_id,
             user_id=None,
             source="AI_AUTOPILOT",
-            action="lead.delete" if delete else "lead.archive",
+            action="lead.delete",
             entity_type="lead",
             entity_id=lead.id,
             old_values={
@@ -330,22 +529,12 @@ async def finalize_exhausted_lead(
                 "followup_plan": plan,
             },
             new_values=None,
-            reason="Прогрессивная цепочка завершена; после последнего сообщения ответа не было",
+            reason="Прогрессивная цепочка завершена; ответа после последнего сообщения не было",
         )
     )
-    if delete:
-        await session.delete(lead)
-    else:
-        state.touch_status = ARCHIVED
-        state.scheduled_for = None
-        state.next_attempt_at = None
-        state.followup_plan = {
-            **plan,
-            "reason": "Нет ответа — цепочка завершена, история сохранена",
-        }
-        record_event(session, state, "archived", reason=state.followup_plan["reason"])
+    await session.delete(lead)
     await session.commit()
-    return "deleted" if delete else "archived"
+    return "deleted"
 
 
 async def delete_exhausted_lead(
@@ -552,9 +741,11 @@ async def schedule_after_success(
             state.scheduled_for = when + timedelta(days=intervals[completed])
             state.touch_status = PLANNED
         else:
-            state.scheduled_for = when + timedelta(days=plan["final_wait_days"])
-            state.touch_status = DELETE_PENDING if plan.get("delete_after") else ARCHIVE_PENDING
-            plan["awaiting_delete"] = bool(plan.get("delete_after"))
+            # The final configured pause has just elapsed and its message was
+            # delivered. There is no hidden final wait or archive branch: the
+            # next scheduler pass removes an unanswered lead immediately.
+            state.scheduled_for = when
+            state.touch_status = DELETE_PENDING
         state.followup_plan = plan
         state.next_attempt_at = state.scheduled_for
         if lead.ai_paused or not config.touch.enabled:

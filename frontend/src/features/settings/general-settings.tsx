@@ -25,6 +25,7 @@ type Organization = {
   timezone: string;
   currency: string;
   business_type: string;
+  ai_sender_name: string;
   autopilot: AutopilotSettings;
 };
 
@@ -46,6 +47,7 @@ function OrganizationPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [editing, setEditing] = useState(false);
   const fields: Array<{ key: keyof Pick<Organization, "name" | "country" | "city" | "timezone" | "currency" | "business_type">; label: string; hint?: string }> = [
     { key: "name", label: "Название" },
     { key: "country", label: "Страна", hint: "Например: KZ" },
@@ -69,11 +71,13 @@ function OrganizationPanel({
           timezone: values.timezone,
           currency: values.currency.toUpperCase(),
           business_type: values.business_type,
+          ai_sender_name: values.ai_sender_name.trim(),
         }),
       });
       setValues(result);
       onSaved(result);
       setSaved(true);
+      setEditing(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить данные компании.");
     } finally {
@@ -87,23 +91,57 @@ function OrganizationPanel({
       <p className="mt-1 text-[12px] text-muted">
         {canEdit ? "Данные компании используются в настройках и сообщениях ИИ." : "Только владелец компании может менять эти данные."}
       </p>
-      <div className="mt-3 space-y-3">
-        {fields.map(({ key, label, hint }) => (
-          <label key={key} className="block">
-            <span className="text-[12px] text-muted">{label}</span>
+      {!editing ? (
+        <>
+          <dl className="mt-4 space-y-2 text-[13px]">
+            {fields.map(({ key, label }) => (
+              <div key={key} className="flex items-center justify-between gap-4 border-b border-line pb-2 last:border-0">
+                <dt className="text-muted">{label}</dt>
+                <dd className="text-right font-semibold text-fg">{values[key]}</dd>
+              </div>
+            ))}
+            <div className="flex items-center justify-between gap-4 border-b border-line pb-2 last:border-0">
+              <dt className="text-muted">Ваше имя для сообщений ИИ</dt>
+              <dd className="text-right font-semibold text-fg">{values.ai_sender_name || "Не указано"}</dd>
+            </div>
+          </dl>
+          {canEdit && (
+            <button type="button" onClick={() => setEditing(true)} className="mt-4 rounded-xl bg-solid px-4 py-2 text-[13px] font-bold text-solid-fg transition-colors hover:bg-solid-hover">
+              Редактировать данные
+            </button>
+          )}
+        </>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {fields.map(({ key, label, hint }) => (
+            <label key={key} className="block">
+              <span className="text-[12px] text-muted">{label}</span>
+              <input
+                value={values[key]}
+                disabled={!canEdit || busy}
+                placeholder={hint}
+                onChange={(event) => setValues((current) => ({ ...current, [key]: event.target.value }))}
+                className="mt-1 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong disabled:cursor-not-allowed disabled:opacity-70"
+              />
+            </label>
+          ))}
+          <label className="block">
+            <span className="text-[12px] text-muted">Ваше имя для сообщений ИИ</span>
             <input
-              value={values[key]}
+              value={values.ai_sender_name}
               disabled={!canEdit || busy}
-              placeholder={hint}
-              onChange={(event) => setValues((current) => ({ ...current, [key]: event.target.value }))}
+              maxLength={80}
+              placeholder="Например: Даниял"
+              onChange={(event) => setValues((current) => ({ ...current, ai_sender_name: event.target.value }))}
               className="mt-1 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong disabled:cursor-not-allowed disabled:opacity-70"
             />
+            <span className="mt-1 block text-[11px] text-muted">ИИ может представиться этим именем один раз в первом сообщении. Оставьте пустым, если представляться не нужно.</span>
           </label>
-        ))}
-      </div>
+        </div>
+      )}
       {error && <p className="mt-3 text-[12px] text-danger">{error}</p>}
       {saved && !error && <p className="mt-3 text-[12px] text-accent">Сохранено.</p>}
-      {canEdit && (
+      {canEdit && editing && (
         <button type="button" onClick={() => void save()} disabled={busy} className="mt-4 inline-flex items-center gap-2 rounded-xl bg-solid px-4 py-2 text-[13px] font-bold text-solid-fg transition-colors hover:bg-solid-hover disabled:opacity-60">
           {busy ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}
           Сохранить данные компании
@@ -339,23 +377,9 @@ function AutopilotPanel({
           <p className="text-[12px] text-muted">
             Каждый интервал отсчитывается от предыдущего успешно отправленного касания,
             а не от создания лида. Ошибка отправки и черновик не продвигают цепочку.
-            Любой ответ клиента отменяет цепочку и запланированное удаление.
+            Любой ответ клиента отменяет цепочку. После последнего интервала без ответа
+            лид удаляется сразу — ожидания и архива нет.
           </p>
-          <label className="flex items-center gap-2 text-[13px]">
-            <input type="checkbox" checked={settings.delete_after_progressive} disabled={!canEdit}
-              onChange={(event) => setSettings((s) => ({ ...s, delete_after_progressive: event.target.checked }))} />
-            Удалять вместо архива после прогрессивной цепочки (необратимо)
-          </label>
-          <div className="space-y-2 rounded-lg border border-line bg-subtle p-3">
-            <label className="flex flex-wrap items-center gap-2 text-[13px]">
-              После последнего касания ждать ответ ещё
-              <input type="number" min={1} max={99} disabled={!canEdit}
-                value={settings.progressive_final_wait_days}
-                onChange={(event) => setSettings((s) => ({ ...s, progressive_final_wait_days: Number(event.target.value) }))}
-                className={numberInput} /> дней
-            </label>
-            <p className="text-[12px] text-muted">По умолчанию после ожидания лид сохраняется в фильтре «Архив» вместе с историей. Ответ клиента или назначение нового касания возвращает его в работу. Если включить удаление, карточка будет удалена; отключение галочки переводит запланированные удаления в архивирование.</p>
-          </div>
         </section>
 
         <label className="flex items-center gap-2 text-[13px] font-semibold text-fg">

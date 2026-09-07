@@ -23,10 +23,12 @@ from app.modules.automations.router import router as automations_router
 from app.modules.csv_import.router import router as csv_import_router
 from app.modules.engine.router import activity_router as autopilot_activity_router
 from app.modules.engine.router import router as autopilot_drafts_router
+from app.modules.education.router import router as education_router
 from app.modules.entities.router import router as entities_router
 from app.modules.hitl.router import router as hitl_router
 from app.modules.integrations.router import router as integrations_router
 from app.modules.knowledge.router import router as knowledge_router
+from app.modules.lessons.router import router as lessons_router
 from app.modules.leads.router import router as leads_router
 from app.modules.messages.router import router as messages_router
 from app.modules.messages.router import webhook_router as waha_webhook_router
@@ -135,6 +137,7 @@ for router in [
     # which would otherwise swallow /automations/executions.
     automations_router,
     entities_router,
+    education_router,
     analytics_router,
     ai_router,
     hitl_router,
@@ -142,6 +145,7 @@ for router in [
     messages_router,
     waha_webhook_router,
     knowledge_router,
+    lessons_router,
     outreach_router,
     autopilot_drafts_router,
     autopilot_activity_router,

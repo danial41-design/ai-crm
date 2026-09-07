@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,6 +39,11 @@ class ClientContactCreate(BaseModel):
 class LeadClientCreate(BaseModel):
     lead: LeadCreate
     contact: ClientContactCreate
+    first_touch_mode: Literal["queue", "now"] = "queue"
+
+
+class FirstTouchPreview(BaseModel):
+    scheduled_for: datetime
 
 
 class LeadUpdate(BaseModel):

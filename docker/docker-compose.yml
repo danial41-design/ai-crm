@@ -39,6 +39,7 @@ services:
       KNOWLEDGE_STORAGE_DIR: /var/lib/crm/knowledge
       WAHA_BASE_URL: ${WAHA_BASE_URL:-http://waha:3000}
       BACKEND_INTERNAL_URL: http://backend:8000
+      AI_LOG_PROMPTS: ${AI_LOG_PROMPTS:-false}
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}

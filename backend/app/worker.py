@@ -147,6 +147,22 @@ def run_autopilot_touches(limit: int = 200) -> dict[str, int]:
     return _run(lambda session: scan_due(session, limit))
 
 
+@celery_app.task(
+    name="autopilot.touch_now",
+    autoretry_for=(ConnectionError,),
+    retry_backoff=True,
+    max_retries=3,
+)
+def run_autopilot_touch_now(organization_id: str, lead_id: str) -> dict[str, str]:
+    """Dispatch one owner-requested first contact without waiting for the poll."""
+    from uuid import UUID
+
+    from app.modules.engine.touch import run_touch
+
+    outcome = _run(lambda session: run_touch(session, UUID(organization_id), UUID(lead_id)))
+    return {"status": outcome.status, "reason": outcome.reason or ""}
+
+
 @celery_app.task(name="hitl.expire_pending_actions")  # type: ignore[untyped-decorator]
 def expire_pending_actions() -> dict[str, int]:
     """Sweep confirmations whose window closed without a decision."""

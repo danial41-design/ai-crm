@@ -200,8 +200,13 @@ def default_stage_config(name: str, stage_type: str = "OPEN") -> StageConfig:
             "Уточняет, кто пишет и почему: «кто вы?», «из какой компании?», "
             "«откуда мой номер?», «вы бот?». Нет запрета писать или просьбы подключить человека.",
             instruction=(
-                "Честно объяснить роль ИИ и цель обращения; название компании и источник "
-                "контакта указывать только если они известны. Не выдавать ИИ за человека."
+                "Коротко назвать утверждённое имя отправителя и компанию, затем объяснить, "
+                "почему мы сами написали, и связать одну конкретную пользу предложения с "
+                "бизнесом клиента. Не отвечать как служба поддержки, не писать «чем могу "
+                "помочь», не повторять вопрос первого касания и не проводить анкетирование. "
+                "Если клиент прямо спрашивает, бот ли это, честно сказать, что отвечает "
+                "виртуальный помощник от имени указанного отправителя. Источник номера "
+                "называть только если он действительно известен."
             ),
         ),
         _rule(
@@ -252,12 +257,13 @@ def default_stage_config(name: str, stage_type: str = "OPEN") -> StageConfig:
             ),
         ),
     ]
+    delay_hours = 72 if name == "Новые" else 48
     return StageConfig(
         goal=GOALS[name],
         questions_enabled=True,
         scenarios=rules,
         transition=TransitionRules(on_complete="stay", require_all_fields=False),
-        touch=TouchPolicy(enabled=True, delay_hours=24, max_touches=3),
+        touch=TouchPolicy(enabled=True, delay_hours=delay_hours, max_touches=60),
     )
 
 

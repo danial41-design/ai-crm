@@ -16,17 +16,46 @@ from app.modules.pipelines.stage_config import StageConfig
 STAGE = StageConfig.model_validate({"goal": "Довести до встречи"})
 
 
-def test_reactive_reply_prompt_forbids_placeholders_and_an_invented_identity() -> None:
+def test_reactive_reply_prompt_uses_the_approved_sender_for_identity_questions() -> None:
     instructions = llm_module.build_instructions(
-        STAGE, {"neutral"}, "Стоматология: имплантация и лечение"
+        STAGE,
+        {"event_sender_identity"},
+        "Компания IFlowCRM продаёт CRM",
+        sender_name="Бакр",
     )
-    lowered = instructions.casefold()
-    assert "[Ваше Имя]" in instructions or "placeholder" in lowered
-    # The rule is stated as a constraint on where a name may come from rather than
-    # as "never introduce yourself": the model may not invent a sender, and may use
-    # a company name only when the owner's own business context supplies one.
-    assert "never invent a sender identity" in lowered
-    assert "company name only if known from business context" in lowered
+    assert "[Ваше Имя]" in instructions or "placeholder" in instructions.casefold()
+    assert "Бакр" in instructions
+    assert "outbound sales conversation" in instructions
+    assert "how can I help" in instructions
+    assert "repeat the discovery question" in instructions
+    assert "explicitly asks whether you are a bot or AI" in instructions
+
+
+def test_reactive_reply_never_invents_a_sender_when_none_is_configured() -> None:
+    instructions = llm_module.build_instructions(STAGE, {"event_sender_identity"}, "IFlowCRM")
+    assert "No approved personal sender name is available" in instructions
+    assert "Never invent one" in instructions
+
+
+def test_identity_reply_guard_removes_support_language_and_questions() -> None:
+    reply = (
+        "Меня зовут Бакр, я представляю IFlowCRM. "
+        "Мы автоматизируем первое общение с клиентами. "
+        "Как вы сейчас находите новых клиентов? Чем могу помочь?"
+    )
+    safe = llm_module._safe_identity_reply(reply, "Бакр")
+    assert safe == (
+        "Меня зовут Бакр, я представляю IFlowCRM. "
+        "Мы автоматизируем первое общение с клиентами."
+    )
+    assert "?" not in safe
+    assert "чем могу помочь" not in safe.casefold()
+
+
+def test_identity_reply_guard_has_a_safe_fallback() -> None:
+    safe = llm_module._safe_identity_reply("Чем могу помочь?", "Бакр")
+    assert safe.startswith("Меня зовут Бакр.")
+    assert "?" not in safe
 
 
 def test_reactive_reply_prompt_carries_the_business_context() -> None:
@@ -64,7 +93,33 @@ def test_first_contact_prompt_requires_an_honest_cold_opening() -> None:
     assert "Стоматология: имплантация и лечение" in instructions
 
 
-def test_reminder_prompt_also_forbids_an_invented_identity() -> None:
+def test_first_contact_prompt_uses_approved_sender_and_industry_personalization() -> None:
+    instructions = touch_module._instructions(
+        STAGE,
+        0,
+        3,
+        is_first_contact=True,
+        business_context="Продаём IFlowCRM",
+        sender_name="Даниял",
+    )
+    assert "Даниял" in instructions
+    assert "Introduce yourself" in instructions
+    assert "prospect's activity" in instructions
+    assert "Как вы относитесь к автоматизации?" in instructions
+
+
+def test_primary_business_activity_reads_only_okved_note() -> None:
+    notes = (
+        "Основной ОКЭД: Производство пластмассовых упаковок для товаров\n"
+        "Дата основания: 02.08.2010\n"
+        "Юридический адрес: Астана"
+    )
+    assert touch_module._primary_business_activity(notes) == (
+        "Производство пластмассовых упаковок для товаров"
+    )
+
+
+def test_reminder_prompt_also_forbids_self_introduction() -> None:
     instructions = touch_module._instructions(
         STAGE,
         1,
@@ -72,11 +127,7 @@ def test_reminder_prompt_also_forbids_an_invented_identity() -> None:
         is_first_contact=False,
         business_context="",
     )
-    lowered = instructions.casefold()
-    assert "you have no personal sender name" in lowered
-    assert "never write a placeholder" in lowered
-    # With no business context there is no name to use, so none may appear.
-    assert "only when it is explicitly present in the business context" in lowered
+    assert "do not introduce yourself again" in instructions.casefold()
 
 
 def test_an_available_material_tells_the_model_it_will_be_attached() -> None:
@@ -122,7 +173,10 @@ def test_touch_user_input_carries_message_timestamps_and_current_time() -> None:
         known_facts={},
         history=[message],
         contact_name="Айгуль",
+        lead_title='ТОО "Пример"',
+        business_activity="Производство упаковки",
         timezone_name="Asia/Almaty",
     )
     assert "Current date/time" in user_input
     assert "2026-08-24 15:00" in user_input
+    assert "Производство упаковки" in user_input

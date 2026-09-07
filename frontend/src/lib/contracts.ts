@@ -227,8 +227,6 @@ export type ScenarioNextAction =
 export type FollowupDefaults = {
   followup_delay_minutes: number;
   progressive_intervals_days: number[];
-  progressive_final_wait_days: number;
-  delete_after_progressive: boolean;
 };
 
 export type TransitionRules = {
@@ -354,6 +352,41 @@ export type WahaQrSessionStatus = {
   phone?: string | null;
   push_name?: string | null;
   integration?: Integration | null;
+};
+
+export type Lesson = {
+  id: string;
+  name: string;
+  topic: string | null;
+  lesson_date: string;
+  time_from: string;
+  time_to: string;
+  status: string;
+  subject_name: string | null;
+  room_name: string | null;
+  teacher_names: string[];
+  group_names: string[];
+  customer_names: string[];
+  note: string | null;
+  external_source: string | null;
+  external_id: string | null;
+  branch_external_id: string | null;
+};
+
+export type AlfaCRMImportResult = {
+  branches: Array<{ id: number | string; name: string }>;
+  counts: Record<string, number>;
+  errors: string[];
+  imported_at: string;
+};
+
+export type EducationRecord = {
+  id: string;
+  external_id: string;
+  branch_external_id: string;
+  entity_type: string;
+  data: Record<string, unknown>;
+  updated_at: string | null;
 };
 
 /** One uploaded company material. `text_length` stands in for the extraction itself:

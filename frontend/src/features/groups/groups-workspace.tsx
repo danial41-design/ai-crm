@@ -1,0 +1,2 @@
+import { ResourceWorkspace } from "@/features/education/resource-workspace";
+export function GroupsWorkspace() { return <ResourceWorkspace kinds={[{ key: "group", label: "Группы" }, { key: "cgi", label: "Состав групп" }, { key: "regular-lesson", label: "Регулярное расписание" }]} columns={[{ key: "name", label: "Название" }, { key: "teacher_ids", label: "Педагоги" }, { key: "customer_ids", label: "Ученики" }, { key: "note", label: "Комментарий" }]} emptyText="Группы пока не импортированы" />; }

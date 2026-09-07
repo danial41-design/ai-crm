@@ -470,7 +470,12 @@ async def _describe_media(
     try:
         _integration, config, api_key = await require_waha(session, integration.organization_id)
         data, content_type = await download_media(config, api_key, url)
-    except (HTTPException, WahaError):
+    except (HTTPException, WahaError) as exc:
+        logger.warning(
+            "voice_media_download_failed",
+            organization_id=str(integration.organization_id),
+            error=str(exc),
+        )
         return "[Голосовое сообщение — не удалось загрузить]", "voice"
     transcript = await transcribe_voice(data, mimetype or content_type)
     return transcript or "[Голосовое сообщение — распознать не удалось]", "voice"

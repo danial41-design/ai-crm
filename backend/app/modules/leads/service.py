@@ -15,6 +15,7 @@ from app.models import (
     Lead,
     LeadAutopilotState,
     Message,
+    Organization,
     OrganizationMembership,
     Pipeline,
     PipelineStage,
@@ -489,9 +490,47 @@ async def create_client(
         data.lead.model_copy(update={"contact_id": contact.id}),
         source,
     )
+    organization = await session.get(Organization, actor.organization_id)
+    stage = await session.get(PipelineStage, lead.stage_id)
+    if organization is not None and stage is not None:
+        state = await touch_schedule.schedule_new_first_touch(
+            session,
+            lead,
+            stage,
+            organization,
+            mode=data.first_touch_mode,
+        )
+        lead.next_touch_at = state.next_attempt_at  # type: ignore[attr-defined]
+        lead.first_touch_pending = state.first_touch_at is None  # type: ignore[attr-defined]
+        lead.touch_status = state.touch_status  # type: ignore[attr-defined]
+        lead.touch_reason = touch_schedule.describe_state(state, lead, stage)["schedule_reason"]  # type: ignore[attr-defined]
     await session.commit()
     await session.refresh(lead)
+    if data.first_touch_mode == "now":
+        # Do not make client creation fail if Redis is temporarily unavailable;
+        # the durable due state above remains the fallback for the regular worker.
+        try:
+            from app.worker import run_autopilot_touch_now
+
+            run_autopilot_touch_now.delay(str(actor.organization_id), str(lead.id))
+        except Exception:  # noqa: BLE001 - queue fallback is already persisted
+            pass
     return lead
+
+
+async def get_first_touch_preview(
+    session: AsyncSession, actor: ActorContext, stage_id: UUID
+) -> dict[str, object]:
+    """Calculate the visible queue-tail time for the add-client dialog."""
+    actor.require("leads.create")
+    stage = await session.get(PipelineStage, stage_id)
+    if stage is None or stage.organization_id != actor.organization_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid stage")
+    organization = await session.get(Organization, actor.organization_id)
+    if organization is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
+    scheduled_for = await touch_schedule.first_touch_queue_slot(session, organization)
+    return {"scheduled_for": scheduled_for}
 
 
 async def update_lead(

@@ -1,0 +1,2 @@
+import { ResourceWorkspace } from "@/features/education/resource-workspace";
+export function PassesWorkspace() { return <ResourceWorkspace kinds={[{ key: "customer-tariff", label: "Абонементы клиентов" }, { key: "tariff", label: "Тарифы" }]} columns={[{ key: "name", label: "Название" }, { key: "customer_id", label: "Клиент" }, { key: "price", label: "Стоимость" }, { key: "date_to", label: "Действует до" }]} emptyText="Абонементы пока не импортированы" />; }
