@@ -21,7 +21,7 @@ from app.models import Message, Organization, OutboxEvent
 from app.modules.engine.turn import run_turn
 from app.modules.organizations.schemas import read_autopilot_settings
 from app.shared import idempotency
-from app.shared.time import utcnow
+from app.shared.time import as_utc, utcnow
 
 JOB_NAME = "autopilot.relay"
 
@@ -62,7 +62,9 @@ async def relay_batch(session: AsyncSession, limit: int = 100) -> dict[str, int]
         delay_seconds = read_autopilot_settings(
             organization.settings
         ).reply_after_inbound_seconds
-        if event.created_at + timedelta(seconds=delay_seconds) > utcnow():
+        # `as_utc` because a timestamp read back from the database may be naive,
+        # and comparing that to an aware "now" raises rather than debouncing.
+        if as_utc(event.created_at) + timedelta(seconds=delay_seconds) > utcnow():
             # Do not claim it yet. A following client bubble restarts this quiet
             # interval, and the most recent event will answer the assembled thought.
             continue

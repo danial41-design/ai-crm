@@ -7,6 +7,7 @@ manual reply yields control back) get the same weight as the happy path.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -44,14 +45,17 @@ from app.models import (
     UserRole,
 )
 from app.modules.engine import relay as relay_module
+from app.modules.engine import touch as touch_module
 from app.modules.engine import turn as turn_module
 from app.modules.engine.schemas import ExtractedFact, TurnResult
+from app.modules.integrations import waha
 from app.modules.integrations.schemas import WahaConnectRequest
 from app.modules.integrations.service import connect_waha
 from app.modules.messages import service as messages_service
 from app.modules.messages.schemas import MessageSend
 from app.modules.messages.service import record_inbound, send_message
 from app.modules.pipelines.stage_config import SETTINGS_KEY, StageConfig
+from app.shared.time import utcnow
 
 QUESTION = "Какой у вас бюджет на этот проект?"
 
@@ -105,7 +109,9 @@ class Fixture:
         return self
 
     async def connect_waha(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A connected WhatsApp that answers — including the number check."""
         monkeypatch.setenv("WAHA_TEST_KEY", "secret-api-key")
+        stub_whatsapp_registry(monkeypatch)
         await connect_waha(
             self.session,
             self.actor,
@@ -244,6 +250,27 @@ def stub_send(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(messages_service, "send_text", fake_send)
     return sent
+
+
+def stub_whatsapp_registry(
+    monkeypatch: pytest.MonkeyPatch, *, registered: bool = True
+) -> list[str]:
+    """Answer the "is this number on WhatsApp?" check a first contact now makes.
+
+    `run_touch` verifies the number against WAHA before the first cold message,
+    and an unreachable WAHA is deliberately not the same as an absent number — it
+    raises rather than deleting the lead. With no WAHA in the tests that check is
+    a connection error, so every first-contact test would skip. Returns the list
+    of numbers that were checked.
+    """
+    checked: list[str] = []
+
+    async def fake_check(config: Any, api_key: str, phone: str) -> str | None:
+        checked.append(phone)
+        return waha.chat_id_for_phone(phone) if registered else None
+
+    monkeypatch.setattr(touch_module, "check_phone_exists", fake_check)
+    return checked
 
 
 async def run(fixture: Fixture, lead: Lead, message: Message) -> turn_module.TurnOutcome:
@@ -740,6 +767,11 @@ async def test_relay_handles_an_inbound_message_exactly_once(
         )
     )
     contact, lead = await fixture.add_lead(pipeline, stage1)
+    # The relay holds a bubble for `reply_after_inbound_seconds` so a client typing
+    # in several parts gets one answer to the assembled thought. That debounce has
+    # its own test below; here it would just make the batch return nothing.
+    fixture.organization.settings = {"autopilot": {"reply_after_inbound_seconds": 0}}
+    await fixture.session.commit()
 
     row = (await fixture.session.execute(select(Integration))).scalar_one()
     await record_inbound(
@@ -776,9 +808,23 @@ async def test_relay_waits_for_the_last_message_in_a_client_burst(
         fixture.session, fixture.actor, integration, "77010000001@c.us", "Нужна", "burst-1", None
     )
     second = await record_inbound(
-        fixture.session, fixture.actor, integration, "77010000001@c.us", "автоматизация", "burst-2", None
+        fixture.session,
+        fixture.actor,
+        integration,
+        "77010000001@c.us",
+        "автоматизация",
+        "burst-2",
+        None,
     )
     assert first is not None and second is not None
+    # Every timestamp column defaults to the database's `now()`, which on Postgres
+    # is the transaction start -- so two rows written in one transaction carry the
+    # same instant and "which bubble is latest" would fall to a random UUID. Real
+    # bubbles arrive as separate webhooks in separate transactions; spacing them
+    # here reproduces that instead of depending on primary-key ordering.
+    first.occurred_at = utcnow() - timedelta(seconds=2)
+    second.occurred_at = utcnow()
+    await fixture.session.commit()
     handled: list[object] = []
 
     async def fake_turn(*args: object, **kwargs: object) -> turn_module.TurnOutcome:

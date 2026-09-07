@@ -51,8 +51,8 @@ from app.modules.hitl.service import (
 from app.modules.leads.schemas import ClientContactCreate, LeadCreate
 from app.modules.leads.service import create_lead_in_transaction
 from app.modules.onboarding.schemas import BlueprintField
-from app.modules.outbox.service import emit
 from app.modules.organizations.schemas import read_autopilot_settings
+from app.modules.outbox.service import emit
 from app.modules.pipelines.service import default_fsm_transitions
 from app.modules.pipelines.stage_config import SETTINGS_KEY
 from app.shared.audit import add_audit
@@ -687,7 +687,10 @@ async def _apply_rows(
         )
         contact = Contact(
             organization_id=actor.organization_id,
-            **contact_payload.model_dump(),
+            # `company_id` is excluded rather than left to the payload: the importer
+            # resolves the organisation from the sheet's own company column, and that
+            # answer is the authoritative one for this row.
+            **contact_payload.model_dump(exclude={"company_id"}),
             company_id=company.id if company else None,
             responsible_membership_id=None,
             custom_data={},

@@ -4,8 +4,18 @@ import { SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import { Button, Checkbox, FIELD, Field } from "@/components/ui/controls";
 import { Popover } from "@/components/ui/overlay";
-import type { Member, Stage } from "@/lib/contracts";
-import { EMPTY_FILTERS, NO_OWNER, type ClientFilters, type NextContactFilter, countActiveFilters } from "./model";
+import type { Company, Member, Stage } from "@/lib/contracts";
+import {
+  EMPTY_FILTERS,
+  MONTH_NAMES,
+  NO_COMPANY,
+  NO_OWNER,
+  TOUCH_SCOPES,
+  countActiveFilters,
+  type ClientFilters,
+  type NextContactFilter,
+  type TouchScope,
+} from "./model";
 import type { CustomFieldDef } from "./use-clients";
 
 const NEXT_CONTACT: ReadonlyArray<{ value: NextContactFilter; label: string }> = [
@@ -22,7 +32,8 @@ const NEXT_CONTACT: ReadonlyArray<{ value: NextContactFilter; label: string }> =
  * Edits a draft and commits it on «Применить», which is what makes the two
  * footer buttons mean anything — a panel that filtered on every keystroke would
  * leave «Применить» decorative. Every control here maps to a field the API
- * actually returns; there are no filters that quietly match everything.
+ * actually returns; there are no filters that quietly match everything, and no
+ * «Филиал» or «Группа» because this backend stores neither.
  */
 export function ClientFilterButton({
   filters,
@@ -30,6 +41,7 @@ export function ClientFilterButton({
   stages,
   owners,
   canReadMembers,
+  companies,
   sources,
   customFields,
 }: {
@@ -38,6 +50,7 @@ export function ClientFilterButton({
   stages: readonly Stage[];
   owners: readonly Member[];
   canReadMembers: boolean;
+  companies: readonly Company[];
   sources: readonly string[];
   customFields: readonly CustomFieldDef[];
 }) {
@@ -48,7 +61,7 @@ export function ClientFilterButton({
       align="end"
       dock
       label="Фильтры клиентов"
-      className="w-[min(92vw,360px)] sm:w-[360px]"
+      className="w-[min(92vw,380px)] sm:w-[380px]"
       trigger={({ open, onClick, ref }) => (
         <button
           ref={ref}
@@ -77,6 +90,7 @@ export function ClientFilterButton({
           stages={stages}
           owners={owners}
           canReadMembers={canReadMembers}
+          companies={companies}
           sources={sources}
           customFields={customFields}
           onApply={(next) => {
@@ -95,6 +109,7 @@ function FilterPanel({
   stages,
   owners,
   canReadMembers,
+  companies,
   sources,
   customFields,
 }: {
@@ -103,6 +118,7 @@ function FilterPanel({
   stages: readonly Stage[];
   owners: readonly Member[];
   canReadMembers: boolean;
+  companies: readonly Company[];
   sources: readonly string[];
   customFields: readonly CustomFieldDef[];
 }) {
@@ -122,8 +138,27 @@ function FilterPanel({
       }}
       className="flex max-h-[inherit] flex-col"
     >
-      <div className="max-h-[min(70vh,460px)] space-y-3 overflow-y-auto overscroll-contain p-3.5">
-        <Field label="Этап воронки">
+      <div className="max-h-[min(70vh,480px)] space-y-3 overflow-y-auto overscroll-contain p-3.5">
+        <Field label="ФИО">
+          <input
+            className={FIELD}
+            value={draft.name}
+            placeholder="Часть имени или фамилии"
+            onChange={(event) => set("name", event.target.value)}
+          />
+        </Field>
+
+        <Field label="Телефон" hint="Сравнивается по цифрам — формат не важен.">
+          <input
+            className={FIELD}
+            value={draft.phone}
+            inputMode="tel"
+            placeholder="701"
+            onChange={(event) => set("phone", event.target.value)}
+          />
+        </Field>
+
+        <Field label="Статус (этап воронки)">
           <select className={FIELD} value={draft.stageId} onChange={(event) => set("stageId", event.target.value)}>
             <option value="">Любой</option>
             {stages.map((stage) => (
@@ -148,6 +183,20 @@ function FilterPanel({
           </Field>
         )}
 
+        {companies.length > 0 && (
+          <Field label="Организация">
+            <select className={FIELD} value={draft.companyId} onChange={(event) => set("companyId", event.target.value)}>
+              <option value="">Любая</option>
+              <option value={NO_COMPANY}>Физ. лица</option>
+              {companies.map((company) => (
+                <option key={company.id} value={company.id}>
+                  {company.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+
         {sources.length > 0 && (
           <Field label="Источник">
             <select className={FIELD} value={draft.source} onChange={(event) => set("source", event.target.value)}>
@@ -161,6 +210,17 @@ function FilterPanel({
           </Field>
         )}
 
+        <Field label="День рождения в месяце">
+          <select className={FIELD} value={draft.birthMonth} onChange={(event) => set("birthMonth", event.target.value)}>
+            <option value="">Любой</option>
+            {MONTH_NAMES.map((month, index) => (
+              <option key={month} value={String(index + 1).padStart(2, "0")}>
+                {month}
+              </option>
+            ))}
+          </select>
+        </Field>
+
         <Field label="Следующий контакт">
           <select
             className={FIELD}
@@ -168,6 +228,20 @@ function FilterPanel({
             onChange={(event) => set("nextContact", event.target.value as NextContactFilter)}
           >
             {NEXT_CONTACT.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <Field label="Состояние AI-цепочки">
+          <select
+            className={FIELD}
+            value={draft.touch}
+            onChange={(event) => set("touch", event.target.value as TouchScope)}
+          >
+            {TOUCH_SCOPES.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
@@ -204,15 +278,10 @@ function FilterPanel({
               <select
                 className={FIELD}
                 value={draft.custom[field.key] ?? ""}
-                onChange={(event) =>
-                  set("custom", { ...draft.custom, [field.key]: event.target.value })
-                }
+                onChange={(event) => set("custom", { ...draft.custom, [field.key]: event.target.value })}
               >
                 <option value="">Любое</option>
-                {(field.field_type === "boolean"
-                  ? ["true", "false"]
-                  : (field.config.options ?? [])
-                ).map((option) => (
+                {(field.field_type === "boolean" ? ["true", "false"] : (field.config.options ?? [])).map((option) => (
                   <option key={option} value={option}>
                     {field.field_type === "boolean" ? (option === "true" ? "Да" : "Нет") : option}
                   </option>
@@ -223,9 +292,7 @@ function FilterPanel({
                 className={FIELD}
                 value={draft.custom[field.key] ?? ""}
                 placeholder="Точное совпадение"
-                onChange={(event) =>
-                  set("custom", { ...draft.custom, [field.key]: event.target.value })
-                }
+                onChange={(event) => set("custom", { ...draft.custom, [field.key]: event.target.value })}
               />
             )}
           </Field>
@@ -233,11 +300,7 @@ function FilterPanel({
 
         <div className="flex flex-col gap-2.5 border-t border-line pt-3">
           <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-fg">
-            <Checkbox
-              checked={draft.hasPhone}
-              onChange={(next) => set("hasPhone", next)}
-              label="Только с телефоном"
-            />
+            <Checkbox checked={draft.hasPhone} onChange={(next) => set("hasPhone", next)} label="Только с телефоном" />
             Только с телефоном
           </label>
           <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-fg">

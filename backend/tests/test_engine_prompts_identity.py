@@ -65,20 +65,18 @@ def test_reactive_reply_prompt_carries_the_business_context() -> None:
     assert "Стоматология: имплантация и лечение" in instructions
 
 
-def test_a_pending_question_is_woven_in_rather_than_asked_as_a_separate_message() -> None:
-    """Without this the engine used to discard the model's own reply outright and
-    substitute the raw static question text -- ignoring whatever the client had
-    just actually written, even a confused "what are you talking about?"."""
-    instructions = llm_module.build_instructions(
-        STAGE, {"neutral"}, "", "Какой у вас бюджет на этот проект?"
-    )
-    assert "Какой у вас бюджет на этот проект?" in instructions
-    assert "address what the client" in instructions.casefold()
+def test_the_prompt_asks_for_at_most_one_clarification() -> None:
+    """What replaced the stage questionnaire.
 
-
-def test_no_pending_question_omits_the_weaving_instruction() -> None:
-    instructions = llm_module.build_instructions(STAGE, {"neutral"}, "")
-    assert "address what the client" not in instructions.casefold()
+    A pending question used to be woven into the reply; the engine no longer runs
+    a questionnaire at all (`turn.py` passes `pending_question=None`), and the
+    single rule that survives is the one that mattered — do not interrogate, and
+    never re-ask something already answered.
+    """
+    lowered = llm_module.build_instructions(STAGE, {"neutral"}, "").casefold()
+    assert "at most one necessary clarification" in lowered
+    assert "never repeat a question that is already answered" in lowered
+    assert "do not interrogate the client to fill a checklist" in lowered
 
 
 def test_first_contact_prompt_requires_an_honest_cold_opening() -> None:

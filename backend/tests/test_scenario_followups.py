@@ -12,7 +12,7 @@ from app.modules.engine import schedule
 from app.modules.engine.schemas import TurnResult
 from app.modules.organizations.schemas import AutopilotOrgSettings, read_autopilot_settings
 from app.modules.pipelines.stage_config import ScenarioRule, StageConfig
-from app.shared.time import as_utc
+from app.shared.time import as_utc, utcnow
 from tests.test_engine import Fixture, run, stub_reply, stub_send
 
 NOW = datetime(2026, 9, 3, 8, tzinfo=UTC)
@@ -177,8 +177,15 @@ async def test_tenant_pause_and_new_inbound_protect_from_deletion(fixture):
     assert not await schedule.delete_exhausted_lead(
         fixture.session, fixture.organization.id, lead.id, now=due
     )
-    assert state.followup_plan == {}
-    assert state.touch_status != schedule.DELETE_PENDING
+    # The protection is not a one-off: the client's reply is a fact about this lead
+    # and does not expire, so a retry at any later time must refuse as well. This
+    # replaces an assertion that the queue's own bookkeeping had been wiped —
+    # resuming now re-bases the schedule on the real clock, so that field is
+    # cleared on a different path and its contents here say nothing about safety.
+    assert not await schedule.delete_exhausted_lead(
+        fixture.session, fixture.organization.id, lead.id, now=utcnow() + timedelta(days=365)
+    )
+    assert await fixture.session.get(Lead, lead.id) is not None
 
 
 async def test_manual_reschedule_cancels_deletion(fixture):
