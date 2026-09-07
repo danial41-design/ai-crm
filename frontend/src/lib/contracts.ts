@@ -337,6 +337,41 @@ export type WahaQrSessionStatus = {
   integration?: Integration | null;
 };
 
+export type Lesson = {
+  id: string;
+  name: string;
+  topic: string | null;
+  lesson_date: string;
+  time_from: string;
+  time_to: string;
+  status: string;
+  subject_name: string | null;
+  room_name: string | null;
+  teacher_names: string[];
+  group_names: string[];
+  customer_names: string[];
+  note: string | null;
+  external_source: string | null;
+  external_id: string | null;
+  branch_external_id: string | null;
+};
+
+export type AlfaCRMImportResult = {
+  branches: Array<{ id: number | string; name: string }>;
+  counts: Record<string, number>;
+  errors: string[];
+  imported_at: string;
+};
+
+export type EducationRecord = {
+  id: string;
+  external_id: string;
+  branch_external_id: string;
+  entity_type: string;
+  data: Record<string, unknown>;
+  updated_at: string | null;
+};
+
 /** One uploaded company material. `text_length` stands in for the extraction itself:
  *  returning every material's full text on a list request would be megabytes. */
 export type KnowledgeAsset = {

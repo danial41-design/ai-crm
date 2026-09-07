@@ -27,9 +27,10 @@ class AutopilotOrgSettings(BaseModel):
     #: single stage's private context.
     business_context: str = Field(default="", max_length=4000)
 
-    #: An owner-approved personal name the bot may use only when opening a new
-    #: cold conversation. Keeping it separate from the free-form business prompt
-    #: prevents the model from mistaking a client name for its own.
+    #: An owner-approved personal name the bot may use when opening a new cold
+    #: conversation and when a recipient asks who initiated it. Keeping it
+    #: separate from the free-form business prompt prevents the model from
+    #: mistaking a client name for its own.
     sender_name: str = Field(default="", max_length=80)
 
     #: Kill switch for every autonomous action -- reactive replies and proactive

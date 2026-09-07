@@ -42,7 +42,10 @@ DISCONNECTED = "DISCONNECTED"
 ERROR = "ERROR"
 
 #: Config keys that describe the connection and are safe to read back.
-PUBLIC_CONFIG_KEYS = ("base_url", "session", "phone", "push_name")
+PUBLIC_CONFIG_KEYS = (
+    "base_url", "session", "phone", "push_name",
+    "hostname", "email", "last_import_at", "counts",
+)
 
 
 def webhook_path(integration_id: UUID) -> str:

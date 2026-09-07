@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Database,
+  Download,
   Loader2,
   MessageSquare,
   QrCode,
@@ -17,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Panel } from "@/components/ui/panel";
 import { api, apiOrigin } from "@/lib/api";
 import type {
+  AlfaCRMImportResult,
   Integration,
   WahaConnected,
   WahaQrResponse,
@@ -354,6 +357,79 @@ function WebhookCard({ result }: { result: WahaConnected }) {
   );
 }
 
+function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [hostname, setHostname] = useState("");
+  const [email, setEmail] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [branches, setBranches] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<AlfaCRMImportResult | null>(null);
+
+  async function runImport() {
+    setBusy(true);
+    setError("");
+    setResult(null);
+    try {
+      const imported = await api<AlfaCRMImportResult>("/integrations/alfacrm/import", {
+        method: "POST",
+        body: JSON.stringify({
+          hostname,
+          email,
+          api_key: apiKey,
+          branch_ids: branches.split(",").map((value) => Number(value.trim())).filter(Number.isInteger),
+        }),
+      });
+      setResult(imported);
+      setApiKey("");
+      await onImported();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Импорт из АльфаCRM не удался.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Panel className="p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-start gap-4">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-info-soft text-accent"><Database size={25} /></div>
+          <div>
+            <b className="text-[16px] font-bold text-heading">Импорт из АльфаCRM</b>
+            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">Переносит филиалы, клиентов, педагогов, группы, предметы, аудитории, уроки, расписание, платежи и коммуникации. Повторный импорт обновляет записи по ID.</p>
+            <p className="mt-1 text-[11px] text-faint">API-ключ используется только во время переноса и не сохраняется.</p>
+          </div>
+        </div>
+        <button type="button" onClick={() => setOpen((value) => !value)} className="inline-flex items-center gap-2 rounded-xl border border-line px-4 py-2.5 text-[12px] font-bold hover:bg-subtle"><Download size={16} />{open ? "Скрыть" : "Начать импорт"}</button>
+      </div>
+      {open && (
+        <div className="mt-5 border-t border-line pt-5">
+          {error && <p className="mb-3 rounded-xl border border-danger-border bg-danger-soft p-3 text-[12px] text-danger">{error}</p>}
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="text-[12px] text-muted">Hostname кабинета<input className={`${FIELD} mt-1`} value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="school.s20.online" /></label>
+            <label className="text-[12px] text-muted">E-mail API-пользователя<input type="email" className={`${FIELD} mt-1`} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="api@school.kz" /></label>
+            <label className="text-[12px] text-muted">API-ключ v2api<input type="password" autoComplete="off" className={`${FIELD} mt-1`} value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
+            <label className="text-[12px] text-muted">ID филиалов, необязательно<input className={`${FIELD} mt-1`} value={branches} onChange={(e) => setBranches(e.target.value)} placeholder="1, 2 — пусто означает все" /></label>
+          </div>
+          <div className="mt-4 flex items-center gap-3">
+            <button type="button" disabled={busy || !hostname || !email || !apiKey} onClick={() => void runImport()} className="inline-flex items-center gap-2 rounded-xl bg-solid px-5 py-2.5 text-[13px] font-bold text-solid-fg hover:bg-solid-hover disabled:opacity-50">{busy ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}{busy ? "Переносим данные…" : "Импортировать данные"}</button>
+            {busy && <span className="text-[11px] text-muted">Большой кабинет может переноситься несколько минут. Не закрывайте страницу.</span>}
+          </div>
+          {result && (
+            <div className="mt-4 rounded-xl border border-accent-border bg-accent-soft p-4 text-[12px]">
+              <b className="text-heading">Импорт завершён</b>
+              <p className="mt-1 text-muted">Филиалов: {result.branches.length}. {Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join(" · ") || "Записей не найдено"}</p>
+              {result.errors.length > 0 && <details className="mt-2 text-warn"><summary>Не удалось прочитать разделов: {result.errors.length}</summary><ul className="mt-1 list-disc pl-5">{result.errors.map((item) => <li key={item}>{item}</li>)}</ul></details>}
+            </div>
+          )}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 export function IntegrationsSettings() {
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [connected, setConnected] = useState<WahaConnected | null>(null);
@@ -434,6 +510,8 @@ export function IntegrationsSettings() {
       )}
 
       {connected && <WebhookCard result={connected} />}
+
+      <AlfaCRMImportCard onImported={load} />
 
       {/* Main WhatsApp Card */}
       <Panel className="p-6">

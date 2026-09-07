@@ -1,0 +1,2 @@
+import { ResourceWorkspace } from "@/features/education/resource-workspace";
+export function TeachersWorkspace() { return <ResourceWorkspace kinds={[{ key: "teacher", label: "Педагоги" }, { key: "teacher-rate", label: "Ставки" }, { key: "teacher-working-hour", label: "График работы" }, { key: "user", label: "Сотрудники" }]} columns={[{ key: "name", label: "ФИО" }, { key: "teacher_id", label: "Педагог" }, { key: "rate", label: "Ставка" }, { key: "time_from", label: "Начало" }, { key: "time_to", label: "Окончание" }]} emptyText="Данные педагогов пока не импортированы" />; }

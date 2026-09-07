@@ -1,0 +1,2 @@
+import { ResourceWorkspace } from "@/features/education/resource-workspace";
+export function TasksWorkspace() { return <ResourceWorkspace kinds={[{ key: "task", label: "Задачи АльфаCRM" }]} columns={[{ key: "name", label: "Задача" }, { key: "customer_id", label: "Клиент" }, { key: "responsible_id", label: "Ответственный" }, { key: "date", label: "Срок" }]} emptyText="Задачи пока не импортированы" />; }

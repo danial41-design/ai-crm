@@ -270,6 +270,7 @@ async def run_turn(
         None,
         material.title if material else None,
         knowledge_context,
+        org_settings.sender_name,
     )
     skip_llm = (
         low_value
@@ -288,6 +289,7 @@ async def run_turn(
             incoming_text=incoming.body,
             contact_name=preferred_addressee(contact),
             business_context=org_settings.business_context,
+            sender_name=org_settings.sender_name,
             timezone_name=organization.timezone,
             pending_question=None,
             available_material=material.title if material else None,

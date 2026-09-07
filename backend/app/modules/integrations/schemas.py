@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
 class WahaConnectRequest(BaseModel):
@@ -41,3 +41,28 @@ class WahaConnectResponse(BaseModel):
     #: proxy does not, and guessing it would hand the operator a wrong URL.
     webhook_path: str
     webhook_token: str
+
+
+class AlfaCRMImportRequest(BaseModel):
+    """Credentials are used for this import only and are never persisted."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    hostname: str = Field(min_length=4, max_length=253)
+    email: str = Field(min_length=3, max_length=320)
+    api_key: SecretStr
+    branch_ids: list[int] = Field(default_factory=list, max_length=100)
+
+    @field_validator("hostname")
+    @classmethod
+    def clean_hostname(cls, value: str) -> str:
+        return value.removeprefix("https://").strip().strip("/").lower()
+
+
+class AlfaCRMImportResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    branches: list[dict]
+    counts: dict[str, int]
+    errors: list[str]
+    imported_at: str

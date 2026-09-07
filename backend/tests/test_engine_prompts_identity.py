@@ -16,14 +16,46 @@ from app.modules.pipelines.stage_config import StageConfig
 STAGE = StageConfig.model_validate({"goal": "Довести до встречи"})
 
 
-def test_reactive_reply_prompt_forbids_placeholders_and_self_introduction() -> None:
+def test_reactive_reply_prompt_uses_the_approved_sender_for_identity_questions() -> None:
     instructions = llm_module.build_instructions(
-        STAGE, {"neutral"}, "Стоматология: имплантация и лечение"
+        STAGE,
+        {"event_sender_identity"},
+        "Компания IFlowCRM продаёт CRM",
+        sender_name="Бакр",
     )
     assert "[Ваше Имя]" in instructions or "placeholder" in instructions.casefold()
-    assert "never introduce yourself" in instructions.casefold() or (
-        "never" in instructions.casefold() and "name the business" in instructions.casefold()
+    assert "Бакр" in instructions
+    assert "outbound sales conversation" in instructions
+    assert "how can I help" in instructions
+    assert "repeat the discovery question" in instructions
+    assert "explicitly asks whether you are a bot or AI" in instructions
+
+
+def test_reactive_reply_never_invents_a_sender_when_none_is_configured() -> None:
+    instructions = llm_module.build_instructions(STAGE, {"event_sender_identity"}, "IFlowCRM")
+    assert "No approved personal sender name is available" in instructions
+    assert "Never invent one" in instructions
+
+
+def test_identity_reply_guard_removes_support_language_and_questions() -> None:
+    reply = (
+        "Меня зовут Бакр, я представляю IFlowCRM. "
+        "Мы автоматизируем первое общение с клиентами. "
+        "Как вы сейчас находите новых клиентов? Чем могу помочь?"
     )
+    safe = llm_module._safe_identity_reply(reply, "Бакр")
+    assert safe == (
+        "Меня зовут Бакр, я представляю IFlowCRM. "
+        "Мы автоматизируем первое общение с клиентами."
+    )
+    assert "?" not in safe
+    assert "чем могу помочь" not in safe.casefold()
+
+
+def test_identity_reply_guard_has_a_safe_fallback() -> None:
+    safe = llm_module._safe_identity_reply("Чем могу помочь?", "Бакр")
+    assert safe.startswith("Меня зовут Бакр.")
+    assert "?" not in safe
 
 
 def test_reactive_reply_prompt_carries_the_business_context() -> None:

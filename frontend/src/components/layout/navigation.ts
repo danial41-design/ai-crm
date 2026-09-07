@@ -14,6 +14,7 @@ import {
   Users,
   UsersRound,
   Wallet,
+  SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react";
 
@@ -56,8 +57,14 @@ export const WORKSPACE_NAV: readonly WorkspaceRoute[] = [
     href: "/analytics",
     description: "Метрики воронки за выбранный период.",
   },
-  { key: "lessons", label: "Уроки", icon: BookOpen, soon: "скоро" },
-  { key: "tasks", label: "Задачи", icon: ListTodo, soon: "скоро" },
+  {
+    key: "lessons",
+    label: "Уроки",
+    icon: BookOpen,
+    href: "/lessons",
+    description: "Расписание, преподаватели, группы и ученики на занятиях.",
+  },
+  { key: "tasks", label: "Задачи", icon: ListTodo, href: "/tasks", description: "Задачи сотрудников и контроль исполнения." },
   {
     key: "clients",
     label: "Клиенты",
@@ -73,10 +80,10 @@ export const WORKSPACE_NAV: readonly WorkspaceRoute[] = [
     description: "Единый центр диалогов по всем каналам.",
     badge: "messages",
   },
-  { key: "groups", label: "Группы", icon: UsersRound, soon: "скоро" },
-  { key: "teachers", label: "Педагоги", icon: GraduationCap, soon: "скоро" },
-  { key: "finance", label: "Финансы", icon: Wallet, soon: "скоро" },
-  { key: "passes", label: "Абонементы", icon: Ticket, soon: "скоро" },
+  { key: "groups", label: "Группы", icon: UsersRound, href: "/groups", description: "Учебные группы, состав и расписание." },
+  { key: "teachers", label: "Педагоги", icon: GraduationCap, href: "/teachers", description: "Педагоги, предметы и рабочая нагрузка." },
+  { key: "finance", label: "Финансы", icon: Wallet, href: "/finance", description: "Платежи, скидки и бонусы клиентов." },
+  { key: "passes", label: "Абонементы", icon: Ticket, href: "/passes", description: "Тарифы и абонементы учеников." },
   {
     key: "leads",
     label: "Лиды",
@@ -84,8 +91,9 @@ export const WORKSPACE_NAV: readonly WorkspaceRoute[] = [
     href: "/leads",
     description: "Те же карточки клиентов на канбан-воронке.",
   },
-  { key: "companies", label: "Юр. лица", icon: Building2, soon: "скоро" },
-  { key: "informer", label: "Информер", icon: Bell, soon: "скоро" },
+  { key: "companies", label: "Юр. лица", icon: Building2, href: "/companies", description: "Организации, филиалы и реквизиты." },
+  { key: "informer", label: "Информер", icon: Bell, href: "/informer", description: "Коммуникации и история изменений." },
+  { key: "directories", label: "Справочники", icon: SlidersHorizontal, href: "/directories", description: "Предметы, аудитории, статусы и источники." },
   {
     key: "settings",
     label: "Доступ в CRM",

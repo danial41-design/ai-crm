@@ -1001,3 +1001,9 @@ class AutopilotDraft(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
     resolved_by_membership_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("organization_memberships.id", ondelete="SET NULL"), default=None
     )
+
+
+# Domain models live with their modules. Re-exporting keeps the established
+# ``from app.models import ...`` contract while avoiding one ever-growing file.
+from app.modules.integrations.models import ExternalImportRecord  # noqa: E402,F401
+from app.modules.lessons.models import Lesson  # noqa: E402,F401
