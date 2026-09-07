@@ -1,74 +1,43 @@
 "use client";
 
-import {
-  Download,
-  FileSpreadsheet,
-  LayoutGrid,
-  List,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Send,
-  Sparkles,
-  Users,
-  Workflow,
-} from "lucide-react";
+import { LayoutGrid, List, Plus, RefreshCw, Sparkles, Users, Workflow } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { PendingActionModal } from "@/components/pending-action-modal";
 import { useWorkspaceSearch } from "@/components/layout/workspace-shell";
 import { Button, Segmented } from "@/components/ui/controls";
-import { Menu } from "@/components/ui/overlay";
 import { api } from "@/lib/api";
-import type { Lead, PendingAction, Stage, ToolResult } from "@/lib/contracts";
-import { AddClientSheet } from "./add-client-sheet";
+import type { PendingAction, Stage, ToolResult } from "@/lib/contracts";
 import { BroadcastSheet } from "./broadcast-sheet";
 import { BulkBar } from "./bulk-bar";
 import { ClientDetail } from "./client-detail";
 import { ClientFilterButton } from "./client-filters";
-import { ClientCards, ClientListSkeleton, ClientTable } from "./client-list";
+import { ClientFormModal } from "./client-form-modal";
+import { ClientCards, ClientListSkeleton, ClientTable, type RowActions } from "./clients-table";
 import { ClientsBoard } from "./clients-board";
+import { ClientsPagination, PAGE_SIZES } from "./clients-pagination";
+import { ClientsQuickFilters } from "./clients-quick-filters";
+import { ClientsToolbar } from "./clients-toolbar";
+import { useColumns } from "./columns";
+import { PickSheet } from "./pick-sheet";
 import {
   EMPTY_FILTERS,
+  QUICK_FILTERS,
   applyFilters,
   buildRows,
   countActiveFilters,
+  matchesQuick,
   rowsToCsv,
+  sortRows,
   type ClientFilters,
   type ClientRow,
+  type QuickFilter,
+  type Sort,
 } from "./model";
 import { useClients, useOwners } from "./use-clients";
 
 type View = "list" | "board";
-type Bucket = "all" | "new" | "working";
-
-/** The touch-state scopes the funnel has always offered, kept verbatim. */
-const SCOPES = [
-  { value: "active", label: "Все, кроме архива" },
-  { value: "needs_plan", label: "Без плана / нужна дата" },
-  { value: "completed", label: "Цепочка завершена" },
-  { value: "stopped", label: "На паузе / без инициативы" },
-  { value: "archive", label: "Архив: нет ответа" },
-] as const;
-
-type Scope = (typeof SCOPES)[number]["value"];
-
-function inScope(lead: Lead, scope: Scope): boolean {
-  if (scope === "archive") return lead.touch_status === "ARCHIVED";
-  if (scope === "completed") return ["COMPLETED", "SENT"].includes(lead.touch_status ?? "");
-  if (scope === "needs_plan")
-    return (
-      ["NEEDS_DATE", "NEEDS_PLAN"].includes(lead.touch_status ?? "") ||
-      (lead.status === "OPEN" &&
-        !lead.ai_paused &&
-        !lead.next_touch_at &&
-        (!lead.touch_status || ["PLANNED", "RETRY"].includes(lead.touch_status)))
-    );
-  if (scope === "stopped")
-    return lead.ai_paused || ["CANCELLED", "PAUSED", "WAITING_REVIEW"].includes(lead.touch_status ?? "");
-  return lead.touch_status !== "ARCHIVED";
-}
+type Form = { mode: "create" } | { mode: "edit"; row: ClientRow };
 
 function download(name: string, content: string, type: string) {
   const url = URL.createObjectURL(new Blob([content], { type }));
@@ -88,21 +57,30 @@ function download(name: string, content: string, type: string) {
  * from `/leads`, and both shapes below — the list and the funnel — render the
  * same records. Nothing is cached in a second store, so a change made in the
  * card is on the board after the next load and vice versa.
+ *
+ * Paging, sorting and filtering happen over the rows already in memory. That is
+ * deliberate rather than an omission: `GET /leads` returns a flat array capped
+ * at 2000, the funnel needs every card at once to draw the columns, and giving
+ * the endpoint a paged envelope would change a response shape other callers
+ * already depend on.
  */
 export function ClientsScreen({ initialView = "list" }: { initialView?: View }) {
   const router = useRouter();
   const { query, setQuery, openAI } = useWorkspaceSearch();
-  const { leads, contacts, pipelines, customFields, loading, error, reload } = useClients();
-  const { owners, canReadMembers, byMembership } = useOwners();
+  const { leads, contacts, pipelines, companies, customFields, contactFields, loading, error, reload } = useClients();
+  const { owners, canReadMembers, byMembership, myMembershipId } = useOwners();
+  const { visible: columns, toggle: toggleColumn, reset: resetColumns } = useColumns();
 
   const [view, setView] = useState<View>(initialView);
-  const [scope, setScope] = useState<Scope>("active");
-  const [bucket, setBucket] = useState<Bucket>("all");
+  const [quick, setQuick] = useState<QuickFilter>("current");
   const [filters, setFilters] = useState<ClientFilters>(EMPTY_FILTERS);
+  const [sort, setSort] = useState<Sort>(null);
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZES[0]);
   const [pipelineId, setPipelineId] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [openId, setOpenId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState<Form | null>(null);
+  const [picking, setPicking] = useState<"owner" | "stage" | null>(null);
   const [broadcasting, setBroadcasting] = useState(false);
   const [queue, setQueue] = useState<PendingAction[]>([]);
   const [busy, setBusy] = useState(false);
@@ -114,50 +92,56 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
     const board = boards.find((item) => item.id === activePipelineId);
     return [...(board?.stages ?? [])].sort((a, b) => a.position - b.position);
   }, [boards, activePipelineId]);
-  const firstStageId = stages[0]?.id;
 
   const allRows = useMemo(
-    () => buildRows(leads, contacts, pipelines, byMembership),
-    [leads, contacts, pipelines, byMembership],
+    () => buildRows(leads, contacts, pipelines, byMembership, companies),
+    [leads, contacts, pipelines, byMembership, companies],
   );
 
-  // Metrics are computed before the bucket and the filter panel narrow anything,
-  // so the three numbers stay put while you click through them.
-  const scoped = useMemo(
-    () => allRows.filter((row) => row.lead.pipeline_id === activePipelineId && inScope(row.lead, scope)),
-    [allRows, activePipelineId, scope],
-  );
-  const openStageIds = useMemo(
-    () => new Set(stages.filter((s) => s.type === "OPEN" && s.id !== firstStageId).map((s) => s.id)),
-    [stages, firstStageId],
-  );
-  const metrics = useMemo(
-    () => ({
-      all: scoped.length,
-      new: scoped.filter((row) => row.lead.stage_id === firstStageId).length,
-      working: scoped.filter((row) => openStageIds.has(row.lead.stage_id)).length,
-    }),
-    [scoped, firstStageId, openStageIds],
+  const onBoard = useMemo(
+    () => allRows.filter((row) => row.lead.pipeline_id === activePipelineId),
+    [allRows, activePipelineId],
   );
 
-  const visible = useMemo(() => {
-    const bucketed =
-      bucket === "new"
-        ? scoped.filter((row) => row.lead.stage_id === firstStageId)
-        : bucket === "working"
-          ? scoped.filter((row) => openStageIds.has(row.lead.stage_id))
-          : scoped;
-    return applyFilters(bucketed, filters, query);
-  }, [scoped, bucket, firstStageId, openStageIds, filters, query]);
+  // Chip counts come from the whole board, before the chip itself or the filter
+  // panel narrows anything — a count that changed as you clicked through them
+  // would tell you nothing about where your clients are.
+  const quickCounts = useMemo(
+    () =>
+      Object.fromEntries(
+        QUICK_FILTERS.map((chip) => [
+          chip.value,
+          onBoard.filter((row) => matchesQuick(row, chip.value, myMembershipId)).length,
+        ]),
+      ) as Record<QuickFilter, number>,
+    [onBoard, myMembershipId],
+  );
+
+  const filtered = useMemo(() => {
+    const scoped = onBoard.filter((row) => matchesQuick(row, quick, myMembershipId));
+    return sortRows(applyFilters(scoped, filters, query), sort);
+  }, [onBoard, quick, myMembershipId, filters, query, sort]);
+
+  // Paging is derived, not stored: any change to what is being paged through
+  // resets to the first page without an effect that fights the render.
+  const token = JSON.stringify([quick, filters, query, sort, pageSize, activePipelineId]);
+  const [paged, setPaged] = useState({ token, page: 1 });
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const page = Math.min(paged.token === token ? paged.page : 1, pageCount);
+  const pageRows = useMemo(
+    () => filtered.slice((page - 1) * pageSize, page * pageSize),
+    [filtered, page, pageSize],
+  );
 
   const sources = useMemo(
     () => [...new Set(allRows.map((row) => row.source).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru")),
     [allRows],
   );
 
-  // Selection always means "selected and currently visible": acting on a row
-  // the filter has hidden is the kind of surprise that loses trust in a CRM.
-  const picked = useMemo(() => visible.filter((row) => selected.has(row.id)), [visible, selected]);
+  // Selection means "selected and still matching the filter" — acting on a row
+  // the filter has hidden is the kind of surprise that loses trust in a CRM. It
+  // deliberately spans pages: picking rows on page 1 and paging on keeps them.
+  const picked = useMemo(() => filtered.filter((row) => selected.has(row.id)), [filtered, selected]);
 
   const toggle = (id: string, next: boolean) =>
     setSelected((current) => {
@@ -177,8 +161,8 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
     }
   }
 
-  /** The confirmed path for a stage change. Identical for a drag, a bulk move
-   *  and the card's own selector, so all three are equally reviewable. */
+  /** The confirmed path for a stage change. Identical for a drag, a bulk move,
+   *  the edit form and the card, so all four are equally reviewable. */
   async function requestMove(leadId: string, stageId: string, version: number) {
     const result = await api<ToolResult>("/ai/tools/move_lead/invoke", {
       method: "POST",
@@ -234,52 +218,47 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
     }
   }
 
-  const activeFilterCount = countActiveFilters(filters) + (bucket === "all" ? 0 : 1);
+  const assign = (membershipId: string | null) =>
+    void overSelection(
+      (row) =>
+        api(`/leads/${row.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ responsible_membership_id: membershipId, expected_version: row.lead.version }),
+        }).then(() => undefined),
+      "Назначение",
+    );
+
+  const move = (stageId: string) =>
+    void overSelection((row) => requestMove(row.id, stageId, row.lead.version), "Перемещение");
+
+  const setAI = (paused: boolean) =>
+    void overSelection(
+      (row) =>
+        api(`/leads/${row.id}/ai-control`, {
+          method: "POST",
+          body: JSON.stringify({
+            paused,
+            expected_version: row.lead.version,
+            reason: paused ? "Bulk pause by operator" : "Bulk resume by operator",
+          }),
+        }).then(() => undefined),
+      "Изменение режима AI",
+    );
+
+  const removeSelected = () => {
+    if (!window.confirm(`Удалить ${picked.length} ${picked.length === 1 ? "карточку" : "карточек"}? Это действие необратимо.`)) return;
+    void overSelection((row) => api(`/leads/${row.id}`, { method: "DELETE" }).then(() => undefined), "Удаление");
+  };
+
+  const activeFilterCount = countActiveFilters(filters) + (quick === "current" ? 0 : 1);
   const hasFunnel = stages.length > 0;
+  const anyActive = picked.some((row) => !row.lead.ai_paused);
 
-  const operations = [
-    {
-      label: "Править",
-      icon: <Pencil size={15} strokeWidth={1.8} />,
-      disabled: picked.length !== 1,
-      hint: picked.length === 0 ? "выберите" : picked.length > 1 ? "только один" : undefined,
-      onSelect: () => setOpenId(picked[0]?.id ?? null),
-    },
-    {
-      label: "Рассылка",
-      icon: <Send size={15} strokeWidth={1.8} />,
-      disabled: picked.length === 0,
-      hint: picked.length === 0 ? "выберите" : `${picked.length}`,
-      onSelect: () => setBroadcasting(true),
-    },
-    {
-      label: "Аналитика воронки",
-      icon: <FileSpreadsheet size={15} strokeWidth={1.8} />,
-      onSelect: () => router.push("/analytics"),
-    },
-    {
-      label: `Выгрузить CSV (${visible.length})`,
-      icon: <Download size={15} strokeWidth={1.8} />,
-      disabled: visible.length === 0,
-      onSelect: () => download("clients.csv", rowsToCsv(visible), "text/csv;charset=utf-8"),
-    },
-    "separator" as const,
-    {
-      label: "Импорт и настройка через ИИ",
-      icon: <Sparkles size={15} strokeWidth={1.8} />,
-      onSelect: openAI,
-    },
-    {
-      label: "Обновить список",
-      icon: <RefreshCw size={15} strokeWidth={1.8} />,
-      onSelect: () => void refresh(),
-    },
-  ];
-
-  const rowActions = {
-    onOpen: (row: ClientRow) => setOpenId(row.id),
-    onMessage: (row: ClientRow) => row.contact && router.push(`/messages?contact=${row.contact.id}`),
-    onToggleAI: (row: ClientRow) => {
+  const rowActions: RowActions = {
+    onOpen: (row) => setOpenId(row.id),
+    onEdit: (row) => setForm({ mode: "edit", row }),
+    onMessage: (row) => row.contact && router.push(`/messages?contact=${row.contact.id}`),
+    onToggleAI: (row) => {
       void (async () => {
         setBusy(true);
         try {
@@ -299,7 +278,7 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
         }
       })();
     },
-    onDelete: (row: ClientRow) => {
+    onDelete: (row) => {
       if (!window.confirm(`Удалить карточку «${row.name}»? Это действие необратимо.`)) return;
       void (async () => {
         setBusy(true);
@@ -317,48 +296,18 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
 
   return (
     <div className="flex flex-col gap-4">
-      {/* --- Metrics + scope ------------------------------------------------ */}
+      {/* --- View + funnel -------------------------------------------------- */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex gap-2">
-          {(
-            [
-              ["all", "Всего", metrics.all],
-              ["new", "Новые", metrics.new],
-              ["working", "В работе", metrics.working],
-            ] as const
-          ).map(([key, label, value]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={bucket === key}
-              onClick={() => setBucket((current) => (current === key ? "all" : key))}
-              className={`flex min-w-[92px] flex-col items-start gap-0.5 rounded-[12px] border px-3 py-2 text-left transition-colors
-                          ${bucket === key
-                            ? "border-info-border bg-info-soft"
-                            : "border-line bg-panel hover:bg-panel-subtle"}`}
-            >
-              <span className="text-[11.5px] text-muted">{label}</span>
-              <b className="text-[19px] font-semibold leading-none tracking-[-.02em] text-heading">
-                {loading ? "—" : value}
-              </b>
-            </button>
-          ))}
-        </div>
-
-        <label className="min-w-0">
-          <span className="sr-only">Что показывать</span>
-          <select
-            value={scope}
-            onChange={(event) => setScope(event.target.value as Scope)}
-            className="h-[34px] rounded-[10px] border border-line bg-panel px-2.5 text-[13px] text-fg outline-none transition-colors hover:bg-panel-hover"
-          >
-            {SCOPES.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Segmented
+          label="Вид"
+          value={view}
+          onChange={setView}
+          className="w-[176px]"
+          options={[
+            { value: "list", label: "Список", icon: <List size={13} strokeWidth={2} /> },
+            { value: "board", label: "Воронка", icon: <LayoutGrid size={13} strokeWidth={2} /> },
+          ]}
+        />
 
         {boards.length > 1 && (
           <label className="min-w-0">
@@ -376,111 +325,62 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
             </select>
           </label>
         )}
-
-        <Button
-          variant="primary"
-          className="ml-auto"
-          onClick={() => (hasFunnel ? setAdding(true) : router.push("/onboarding"))}
-        >
-          <Plus size={16} strokeWidth={2.2} />
-          <span className="hidden sm:inline">Добавить клиента</span>
-          <span className="sm:hidden">Добавить</span>
-        </Button>
       </div>
 
-      {/* --- Operations ----------------------------------------------------- */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Segmented
-          label="Вид"
-          value={view}
-          onChange={setView}
-          className="w-[176px]"
-          options={[
-            { value: "list", label: "Список", icon: <List size={13} strokeWidth={2} /> },
-            { value: "board", label: "Воронка", icon: <LayoutGrid size={13} strokeWidth={2} /> },
-          ]}
-        />
-
-        {/* Operations sit behind one control on phones, spelled out on desktop. */}
-        <div className="hidden items-center gap-2 lg:flex">
-          <Button size="md" disabled={picked.length !== 1} onClick={() => setOpenId(picked[0]?.id ?? null)}>
-            <Pencil size={14} strokeWidth={1.9} />
-            Править
-          </Button>
-          <Button size="md" disabled={picked.length === 0} onClick={() => setBroadcasting(true)}>
-            <Send size={14} strokeWidth={1.9} />
-            Рассылка
-          </Button>
-          <Menu
-            label="Отчёты"
-            items={[
-              {
-                label: "Аналитика воронки",
-                icon: <FileSpreadsheet size={15} strokeWidth={1.8} />,
-                onSelect: () => router.push("/analytics"),
-              },
-              {
-                label: `Выгрузить CSV (${visible.length})`,
-                icon: <Download size={15} strokeWidth={1.8} />,
-                disabled: visible.length === 0,
-                onSelect: () => download("clients.csv", rowsToCsv(visible), "text/csv;charset=utf-8"),
-              },
-            ]}
-            trigger={({ open, onClick, ref }) => (
-              <Button ref={ref} onClick={onClick} aria-haspopup="menu" aria-expanded={open}>
-                Отчёты
-              </Button>
-            )}
-          />
-          <Menu
-            label="Другое"
-            items={[
-              { label: "Импорт и настройка через ИИ", icon: <Sparkles size={15} strokeWidth={1.8} />, onSelect: openAI },
-              { label: "Настроить воронку", icon: <Workflow size={15} strokeWidth={1.8} />, onSelect: () => router.push("/onboarding") },
-              { label: "Обновить список", icon: <RefreshCw size={15} strokeWidth={1.8} />, onSelect: () => void refresh() },
-            ]}
-            trigger={({ open, onClick, ref }) => (
-              <Button ref={ref} onClick={onClick} aria-haspopup="menu" aria-expanded={open}>
-                Другое
-              </Button>
-            )}
-          />
-        </div>
-
-        <Menu
-          label="Операции"
-          items={operations}
-          trigger={({ open, onClick, ref }) => (
-            <Button ref={ref} onClick={onClick} aria-haspopup="menu" aria-expanded={open} aria-label="Операции" className="lg:hidden">
-              <MoreHorizontal size={16} strokeWidth={1.9} />
-            </Button>
-          )}
-        />
-
-        <div className="ml-auto flex items-center gap-2">
-          {activeFilterCount > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setFilters(EMPTY_FILTERS);
-                setBucket("all");
-              }}
-              className="text-[12.5px] text-solid hover:underline"
-            >
-              Сбросить
-            </button>
-          )}
+      {/* --- Actions -------------------------------------------------------- */}
+      <ClientsToolbar
+        selectedCount={picked.length}
+        visibleCount={filtered.length}
+        anyActive={anyActive}
+        busy={busy}
+        canAdd={hasFunnel}
+        columns={columns}
+        onToggleColumn={toggleColumn}
+        onResetColumns={resetColumns}
+        onAdd={() => (hasFunnel ? setForm({ mode: "create" }) : router.push("/onboarding"))}
+        onEdit={() => picked[0] && setForm({ mode: "edit", row: picked[0] })}
+        onBroadcast={() => setBroadcasting(true)}
+        onAnalytics={() => router.push("/analytics")}
+        onExport={() => download("clients.csv", rowsToCsv(filtered), "text/csv;charset=utf-8")}
+        onAssign={() => setPicking("owner")}
+        onStage={() => setPicking("stage")}
+        onToggleAI={() => setAI(anyActive)}
+        onDelete={removeSelected}
+        onConfigureFunnel={() => router.push("/onboarding")}
+        onAskAI={openAI}
+        onRefresh={() => void refresh()}
+        filter={
           <ClientFilterButton
             filters={filters}
             onApply={setFilters}
             stages={stages}
             owners={owners}
             canReadMembers={canReadMembers}
+            companies={companies}
             sources={sources}
             customFields={customFields}
           />
+        }
+      />
+
+      {/* --- Quick filters -------------------------------------------------- */}
+      {view === "list" && hasFunnel && (
+        <div className="flex flex-wrap items-center gap-2">
+          <ClientsQuickFilters value={quick} counts={quickCounts} onChange={setQuick} />
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilters(EMPTY_FILTERS);
+                setQuick("current");
+              }}
+              className="shrink-0 text-[12.5px] text-solid transition-colors hover:underline"
+            >
+              Сбросить фильтры
+            </button>
+          )}
         </div>
-      </div>
+      )}
 
       {/* Search lives in the toolbar; on phones there is no room for it there. */}
       <label className="relative flex items-center sm:hidden">
@@ -539,58 +439,9 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
             </>
           }
         />
-      ) : visible.length === 0 ? (
-        <Empty
-          icon={<Users size={26} strokeWidth={1.6} />}
-          title={query || activeFilterCount > 0 ? "Ничего не найдено" : "Клиентов пока нет"}
-          hint={
-            query || activeFilterCount > 0
-              ? "Измените запрос или снимите фильтры — записи никуда не делись."
-              : "Добавьте первого клиента вручную или импортируйте базу через ассистента."
-          }
-          action={
-            query || activeFilterCount > 0 ? (
-              <Button
-                onClick={() => {
-                  setQuery("");
-                  setFilters(EMPTY_FILTERS);
-                  setBucket("all");
-                }}
-              >
-                Сбросить фильтры
-              </Button>
-            ) : (
-              <Button variant="primary" onClick={() => setAdding(true)}>
-                <Plus size={15} strokeWidth={2.2} />
-                Добавить клиента
-              </Button>
-            )
-          }
-        />
-      ) : view === "list" ? (
-        <>
-          <ClientTable
-            rows={visible}
-            selected={selected}
-            onSelect={toggle}
-            onSelectAll={(next) => setSelected(next ? new Set(visible.map((row) => row.id)) : new Set())}
-            actions={rowActions}
-          />
-          <ClientCards
-            rows={visible}
-            selected={selected}
-            onSelect={toggle}
-            actions={rowActions}
-            selecting={selected.size > 0}
-          />
-          <p className="text-[12px] text-faint">
-            Показано {visible.length} из {scoped.length}. Карточка меняет этап только после ответа backend или
-            подтверждения оператором.
-          </p>
-        </>
-      ) : (
+      ) : view === "board" ? (
         <ClientsBoard
-          rows={visible}
+          rows={filtered}
           stages={stages}
           busy={busy}
           onOpen={(row) => setOpenId(row.id)}
@@ -608,6 +459,76 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
             })();
           }}
         />
+      ) : filtered.length === 0 ? (
+        <Empty
+          icon={<Users size={26} strokeWidth={1.6} />}
+          title={query || activeFilterCount > 0 ? "Ничего не найдено" : "Нет клиентов"}
+          hint={
+            query || activeFilterCount > 0
+              ? "Измените запрос или снимите фильтры — записи никуда не делись."
+              : "Добавьте первого клиента вручную или импортируйте существующую базу."
+          }
+          action={
+            query || activeFilterCount > 0 ? (
+              <Button
+                onClick={() => {
+                  setQuery("");
+                  setFilters(EMPTY_FILTERS);
+                  setQuick("current");
+                }}
+              >
+                Сбросить фильтры
+              </Button>
+            ) : (
+              <>
+                <Button variant="primary" onClick={() => setForm({ mode: "create" })}>
+                  <Plus size={15} strokeWidth={2.2} />
+                  Добавить
+                </Button>
+                <Button onClick={openAI}>
+                  <Sparkles size={15} strokeWidth={1.9} />
+                  Импортировать через ИИ
+                </Button>
+              </>
+            )
+          }
+        />
+      ) : (
+        <>
+          <ClientTable
+            rows={pageRows}
+            columns={columns}
+            selected={selected}
+            sort={sort}
+            onSort={setSort}
+            onSelect={toggle}
+            onSelectAll={(next) =>
+              setSelected((current) => {
+                const draft = new Set(current);
+                for (const row of pageRows) {
+                  if (next) draft.add(row.id);
+                  else draft.delete(row.id);
+                }
+                return draft;
+              })
+            }
+            actions={rowActions}
+          />
+          <ClientCards
+            rows={pageRows}
+            selected={selected}
+            onSelect={toggle}
+            actions={rowActions}
+            selecting={selected.size > 0}
+          />
+          <ClientsPagination
+            page={page}
+            pageSize={pageSize}
+            total={filtered.length}
+            onPage={(next) => setPaged({ token, page: next })}
+            onPageSize={setPageSize}
+          />
+        </>
       )}
 
       {picked.length > 0 && (
@@ -616,62 +537,69 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
           stages={stages}
           owners={owners}
           canReadMembers={canReadMembers}
-          anyActive={picked.some((row) => !row.lead.ai_paused)}
+          anyActive={anyActive}
           busy={busy}
           onClear={clearSelection}
-          onAssign={(membershipId) =>
-            void overSelection(
-              (row) =>
-                api(`/leads/${row.id}`, {
-                  method: "PATCH",
-                  body: JSON.stringify({
-                    responsible_membership_id: membershipId,
-                    expected_version: row.lead.version,
-                  }),
-                }).then(() => undefined),
-              "Назначение",
-            )
-          }
-          onMove={(stageId) =>
-            void overSelection(
-              (row) => requestMove(row.id, stageId, row.lead.version),
-              "Перемещение",
-            )
-          }
-          onToggleAI={(paused) =>
-            void overSelection(
-              (row) =>
-                api(`/leads/${row.id}/ai-control`, {
-                  method: "POST",
-                  body: JSON.stringify({
-                    paused,
-                    expected_version: row.lead.version,
-                    reason: paused ? "Bulk pause by operator" : "Bulk resume by operator",
-                  }),
-                }).then(() => undefined),
-              "Изменение режима AI",
-            )
-          }
+          onAssign={assign}
+          onMove={move}
+          onToggleAI={setAI}
           onBroadcast={() => setBroadcasting(true)}
-          onDelete={() => {
-            if (!window.confirm(`Удалить ${picked.length} карточек? Это действие необратимо.`)) return;
-            void overSelection((row) => api(`/leads/${row.id}`, { method: "DELETE" }).then(() => undefined), "Удаление");
+          onDelete={removeSelected}
+        />
+      )}
+
+      {picking === "owner" && (
+        <PickSheet
+          title="Изменить ответственного"
+          subtitle={`Будет применено к ${picked.length} выбранным.`}
+          options={[
+            { value: "__none__", label: "Не назначен" },
+            ...owners.map((member) => ({
+              value: member.membership_id,
+              label: member.full_name || member.email,
+              hint: member.full_name ? member.email : undefined,
+            })),
+          ]}
+          onClose={() => setPicking(null)}
+          onPick={(value) => {
+            setPicking(null);
+            assign(value === "__none__" ? null : value);
           }}
         />
       )}
 
-      {adding && hasFunnel && (
-        <AddClientSheet
+      {picking === "stage" && (
+        <PickSheet
+          title="Изменить этап"
+          subtitle={`Каждое перемещение нужно подтвердить — ${picked.length} выбрано.`}
+          confirmLabel="Переместить"
+          options={stages.map((stage) => ({ value: stage.id, label: stage.name }))}
+          onClose={() => setPicking(null)}
+          onPick={(value) => {
+            setPicking(null);
+            move(value);
+          }}
+        />
+      )}
+
+      {form && hasFunnel && (
+        <ClientFormModal
+          mode={form.mode}
+          row={form.mode === "edit" ? form.row : undefined}
           pipelineId={activePipelineId}
           stages={stages}
           owners={owners}
           canReadMembers={canReadMembers}
+          companies={companies}
           sources={sources}
-          onClose={() => setAdding(false)}
-          onCreated={() => {
-            setAdding(false);
+          leadFields={customFields}
+          contactFields={contactFields}
+          onClose={() => setForm(null)}
+          onSaved={() => {
+            setForm(null);
             void refresh();
           }}
+          onRequestMove={requestMove}
         />
       )}
 

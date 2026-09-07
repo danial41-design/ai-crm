@@ -96,6 +96,23 @@ export type Contact = {
   whatsapp: string | null;
   telegram: string | null;
   instagram: string | null;
+  /** ISO date, `YYYY-MM-DD`. Added in migration 0020. */
+  birth_date?: string | null;
+  gender?: string | null;
+  /** Set when the client is an organization — the "юр. лицо" case. */
+  company_id?: string | null;
+  responsible_membership_id?: string | null;
+  custom_data?: Record<string, unknown>;
+};
+
+/** GET /companies. The «Юр. лица» a contact can be filed under. */
+export type Company = {
+  id: string;
+  name: string;
+  website: string | null;
+  phone: string | null;
+  email: string | null;
+  responsible_membership_id: string | null;
 };
 
 export type ClientWorkspace = {

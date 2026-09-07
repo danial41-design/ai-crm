@@ -38,7 +38,6 @@ from app.models import (
     User,
 )
 from app.modules.ai_agent.executor import confirm_and_execute, invoke_tool
-from app.modules.ai_agent.provider import AIProviderUnavailable
 from app.modules.ai_agent.registry import REGISTRY, ConfirmationPolicy
 from app.modules.hitl.service import (
     cancel_pending_action,
@@ -46,7 +45,6 @@ from app.modules.hitl.service import (
     get_pending_action,
     list_pending_actions,
 )
-from app.modules.onboarding import service as onboarding_service
 from app.modules.onboarding.service import apply_preview, create_preview
 from app.shared.time import utcnow
 
@@ -760,11 +758,13 @@ async def test_listing_only_returns_the_actors_own_open_confirmations() -> None:
 # --- AI onboarding blueprint (BULK, confirmation always) --------------------------
 
 
-async def _onboarding_preview(fixture: Fixture, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    async def unavailable(**_: Any) -> dict[str, Any]:
-        raise AIProviderUnavailable("no key in tests")
+async def _onboarding_preview(fixture: Fixture) -> dict[str, Any]:
+    """These tests are about the HITL envelope, not about what is inside it.
 
-    monkeypatch.setattr(onboarding_service, "structured_response", unavailable)
+    The provider used to be stubbed as unavailable to force a deterministic
+    blueprint; `generate_blueprint` is deterministic on its own now, so there is
+    nothing left to stub.
+    """
     return await create_preview(fixture.session, fixture.actor, "Аутсорсинговая веб-студия")
 
 
@@ -782,8 +782,8 @@ async def test_onboarding_preview_creates_no_crm_objects(
     fixture = await (Fixture()).setup()
     try:
         before = await _crm_object_counts(fixture)
-        preview = await _onboarding_preview(fixture, monkeypatch)
-        assert preview["provider"] == "deterministic_fallback"
+        preview = await _onboarding_preview(fixture)
+        assert preview["provider"] == "deterministic_b2b_standard"
         assert await _crm_object_counts(fixture) == before
     finally:
         await fixture.close()
@@ -795,7 +795,7 @@ async def test_onboarding_apply_is_atomic_and_cannot_be_replayed(
 ) -> None:
     fixture = await (Fixture()).setup()
     try:
-        preview = await _onboarding_preview(fixture, monkeypatch)
+        preview = await _onboarding_preview(fixture)
         pipelines_before, _, _ = await _crm_object_counts(fixture)
         result = await apply_preview(
             fixture.session,
@@ -827,7 +827,7 @@ async def test_cancelled_onboarding_creates_zero_crm_objects(
 ) -> None:
     fixture = await (Fixture()).setup()
     try:
-        preview = await _onboarding_preview(fixture, monkeypatch)
+        preview = await _onboarding_preview(fixture)
         before = await _crm_object_counts(fixture)
         await cancel_pending_action(
             fixture.session,
@@ -849,7 +849,7 @@ async def test_expired_onboarding_creates_zero_crm_objects(
 ) -> None:
     fixture = await (Fixture()).setup()
     try:
-        preview = await _onboarding_preview(fixture, monkeypatch)
+        preview = await _onboarding_preview(fixture)
         before = await _crm_object_counts(fixture)
         action = await fixture.session.get(PendingAction, UUID(preview["pending_action_id"]))
         assert action is not None

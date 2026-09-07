@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     DateTime,
     Enum,
     Float,
@@ -230,6 +231,15 @@ class Contact(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
     whatsapp: Mapped[str | None] = mapped_column(String(50), index=True)
     telegram: Mapped[str | None] = mapped_column(String(120))
     instagram: Mapped[str | None] = mapped_column(String(120))
+    # Attributes of the person, not of the deal: the client list filters on the
+    # birthday month, which a value buried in `custom_data` could not answer.
+    birth_date: Mapped[date | None] = mapped_column(Date, index=True)
+    #: Free-form rather than an enum. The set of answers an organization needs is
+    #: theirs to decide, and a column constraint here would be a schema migration
+    #: every time it changed.
+    gender: Mapped[str | None] = mapped_column(String(16))
+    #: Set when the client is an organization rather than an individual — the
+    #: "юр. лицо" case. Absence of a company is what makes a contact a "физ. лицо".
     company_id: Mapped[UUID | None] = mapped_column(ForeignKey("companies.id", ondelete="SET NULL"))
     responsible_membership_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("organization_memberships.id", ondelete="SET NULL")

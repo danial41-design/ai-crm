@@ -1,8 +1,12 @@
-"""AI-assisted CSV import: parsing, planning, preview and atomic apply.
+"""CSV import: parsing, planning, preview and atomic apply.
 
-Mirrors test_onboarding.py's shape: the AI call is stubbed at the planner's own
-imported name, a preview must create zero CRM objects, and apply must be atomic --
-cancelled, invalid or failed leaves nothing behind.
+Planning is deterministic — the headers of the supported export are stable, so no
+model is consulted and the same file always imports the same way. Tests that need
+a particular plan pin it at `service.build_import_plan`; the rest run end to end
+with no stub at all.
+
+The invariants are unchanged: a preview must create zero CRM objects, and apply
+must be atomic — cancelled, invalid or failed leaves nothing behind.
 """
 
 from __future__ import annotations
@@ -37,8 +41,8 @@ from app.models import (
     PipelineTransition,
     User,
 )
-from app.modules.ai_agent.provider import AIProviderUnavailable
 from app.modules.csv_import import planner as planner_module
+from app.modules.csv_import import service as csv_service
 from app.modules.csv_import.parsing import (
     MAX_ROWS,
     ParsedCSV,
@@ -156,17 +160,18 @@ class Fixture:
 
 
 def stub_plan(monkeypatch: pytest.MonkeyPatch, plan: dict[str, Any]) -> None:
-    async def fake(**_: Any) -> dict[str, Any]:
-        return plan
+    """Pin the plan the import runs against.
 
-    monkeypatch.setattr(planner_module, "structured_response", fake)
+    The planner used to ask a model and was stubbed at its own `structured_response`.
+    It is deterministic now, so the seam moved out one level: these tests are about
+    what the *import* does with a given plan, and they still need to choose it.
+    `service` imports the function by name, so the patch has to land there.
+    """
 
+    async def fake(**_: Any) -> tuple[ImportPlan, str, str | None]:
+        return ImportPlan.model_validate(plan), "stubbed", None
 
-def stub_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake(**_: Any) -> dict[str, Any]:
-        raise AIProviderUnavailable("no key in tests")
-
-    monkeypatch.setattr(planner_module, "structured_response", fake)
+    monkeypatch.setattr(csv_service, "build_import_plan", fake)
 
 
 def new_pipeline_plan(**overrides: Any) -> dict[str, Any]:
@@ -184,7 +189,16 @@ def new_pipeline_plan(**overrides: Any) -> dict[str, Any]:
                 "name": "Клиент",
                 "probability": 100,
                 "type": "WON",
-                "ai": {"ai_enabled": False, "questions_enabled": False, "goal": ""},
+                # A closing stage has to switch off touches as well as replies.
+                # `TouchPolicy.enabled` defaults to True, and a stage that still
+                # writes first needs a goal to write towards — which is why
+                # `default_stage_config` disables both for WON and LOST.
+                "ai": {
+                    "ai_enabled": False,
+                    "questions_enabled": False,
+                    "goal": "",
+                    "touch": {"enabled": False, "max_touches": 0},
+                },
             },
         ],
         "custom_fields": [],
@@ -238,135 +252,6 @@ def test_too_many_rows_is_rejected() -> None:
     with pytest.raises(HTTPException) as error:
         parse_csv(body.encode("utf-8"))
     assert "split it" in str(error.value.detail)
-
-
-async def test_an_invalid_plan_is_retried_with_the_validation_errors() -> None:
-    """A cross-field rule (template only for send_template) cannot live in the
-    schema, so the model can only learn it from the rejection. One correction
-    round must save the funnel instead of discarding it for the fallback."""
-    seen: list[str] = []
-    broken = new_pipeline_plan()
-    broken["stages"][0]["ai"] = {
-        "goal": "Связаться",
-        "scenarios": [{"trigger": "greeting", "action": "reply", "template": "hello"}],
-    }
-
-    async def fake(**kwargs: Any) -> dict[str, Any]:
-        seen.append(str(kwargs["user_input"]))
-        return broken if len(seen) == 1 else new_pipeline_plan()
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        plan, provider, warning = await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": ""}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert (provider, warning) == ("openai", None)
-    assert plan.pipeline_name == "Импортированные клиенты"
-    assert len(seen) == 2
-    assert "template is only valid" in seen[1]
-    assert "rejected" in seen[1]
-
-
-async def test_a_still_broken_scenario_is_dropped_rather_than_the_whole_funnel() -> None:
-    """One malformed scenario says nothing about the other stages, the column
-    mapping, or the clients waiting behind them. After the correction round, the
-    offending element alone is given up -- falling back to three generic stages
-    would throw away work that is entirely valid."""
-    calls = 0
-
-    def broken() -> dict[str, Any]:
-        plan = new_pipeline_plan()
-        plan["stages"][0]["ai"] = {
-            "goal": "Связаться",
-            "transition": {"on_complete": "next"},
-            "scenarios": [
-                {"trigger": "greeting", "action": "reply", "template": "hello"},
-                {"trigger": "price_requested", "action": "reply"},
-            ],
-        }
-        return plan
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        nonlocal calls
-        calls += 1
-        return broken()
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        plan, provider, warning = await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": ""}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert calls == 2, "the model still gets exactly one correction round"
-    assert provider == "openai"
-    # The funnel, the goal and the valid scenario all survive; only the rejected
-    # scenario is gone, and the owner is told which stage to check.
-    assert [stage.name for stage in plan.stages] == ["Новые", "Клиент"]
-    assert plan.stages[0].ai.goal == "Связаться"
-    assert [rule.trigger for rule in plan.stages[0].ai.scenarios] == ["price_requested"]
-    assert warning is not None and "Новые" in warning
-
-
-async def test_a_stage_broken_as_a_whole_keeps_its_place_in_the_funnel() -> None:
-    """When the failure is about the stage rather than one of its lists, its
-    agent configuration is neutralised -- the stage stays, visibly inert, where
-    the owner can fix it, instead of vanishing from the funnel."""
-
-    def broken() -> dict[str, Any]:
-        plan = new_pipeline_plan()
-        # ai_enabled with no required_fields and on_complete 'stay' can never advance.
-        plan["stages"][0]["ai"] = {"goal": "Связаться", "transition": {"on_complete": "stay"}}
-        return plan
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        return broken()
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        plan, provider, warning = await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": ""}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert provider == "openai"
-    assert [stage.name for stage in plan.stages] == ["Новые", "Клиент"]
-    assert plan.stages[0].ai.goal == "Связаться"
-    assert warning is not None and "Новые" in warning
-
-
-async def test_a_plan_broken_beyond_repair_still_falls_back() -> None:
-    """Salvaging is for slips, not for a plan that is wrong throughout: past the
-    repair budget the conservative fallback is still the right answer."""
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        plan = new_pipeline_plan()
-        plan["columns"] = [{"header": "Имя", "maps_to": "custom:never_declared"}]
-        return plan
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        _, provider, warning = await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": ""}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert provider == "deterministic_fallback"
-    assert warning is not None and "invalid" in warning
 
 
 def test_stage_routing_matches_a_mapped_value_case_insensitively() -> None:
@@ -723,16 +608,20 @@ async def test_import_into_an_existing_pipeline_uses_its_real_stages(
 
 
 @pytest.mark.asyncio
-async def test_ai_unavailable_falls_back_to_deterministic_plan(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_import_needs_no_ai_provider_at_all() -> None:
+    """Planning is deterministic, so an import cannot fail on a missing API key.
+
+    This used to be "the AI is unavailable, fall back". There is no AI in this
+    path any more: the supported export has stable headers, and asking a model to
+    guess them made the same file import differently on different days. Nothing
+    is stubbed here — a real end-to-end run with no provider configured.
+    """
     fixture = await Fixture().setup()
     try:
-        stub_unavailable(monkeypatch)
         preview = await create_preview(
             fixture.session, fixture.actor, ImportPreviewRequest(csv_base64=b64(CSV_UTF8))
         )
-        assert preview["provider"] == "deterministic_fallback"
+        assert preview["provider"] == "deterministic"
         assert preview["counts"]["to_import"] == 2
         result = await apply_preview(
             fixture.session,
@@ -743,6 +632,27 @@ async def test_ai_unavailable_falls_back_to_deterministic_plan(
         assert result["counts"]["leads_created"] == 2
     finally:
         await fixture.close()
+
+
+@pytest.mark.asyncio
+async def test_the_same_file_always_produces_the_same_plan() -> None:
+    """The property the deterministic planner exists to guarantee."""
+    headers = ["Имя", "Телефон", "Email", "Компания", "Источник"]
+    plans = [
+        await planner_module.build_import_plan(
+            headers=headers,
+            rows=[{header: "x" for header in headers}],
+            pipeline_id=None,
+            existing_pipeline=None,
+            business_context=context,
+        )
+        for context in ("", "стоматология", "автосалон в Астане")
+    ]
+    # `business_context` and `rows` stay in the signature for the API contract but
+    # must not change the answer.
+    assert {plan.model_dump_json() for plan, _, _ in plans} == {plans[0][0].model_dump_json()}
+    assert [provider for _, provider, _ in plans] == ["deterministic"] * 3
+    assert [warning for _, _, warning in plans] == [None] * 3
 
 
 @pytest.mark.asyncio
@@ -938,105 +848,6 @@ def test_a_sheet_with_only_people_still_titles_by_the_person() -> None:
     assert _normalize(parsed, plan).rows[0].lead_title == "Айгуль"
 
 
-async def test_a_repair_records_why_the_element_was_rejected(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The dropped element is gone from the plan, so the rejection that explains
-    which prompt rule the model missed exists only in the log."""
-
-    def broken() -> dict[str, Any]:
-        plan = new_pipeline_plan()
-        plan["stages"][0]["ai"] = {
-            "goal": "Связаться",
-            "transition": {"on_complete": "next"},
-            "scenarios": [{"trigger": "moved_closed", "action": "reply"}],
-        }
-        return plan
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        return broken()
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": ""}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    logged = capsys.readouterr().out
-    assert "csv_import_plan_repaired" in logged
-    # The path and the rule are what make the log actionable: they name the field
-    # and the prompt rule the model missed.
-    assert "stages.0.ai.scenarios.0" in logged
-    assert "must stop the conversation" in logged
-
-
-async def test_a_plan_mapping_no_contact_channel_is_repaired_from_the_data() -> None:
-    """Every row needs a phone, email or WhatsApp. A plan that maps none rejects
-    the entire file -- and the data settles what the planner got wrong: a column
-    of phone numbers is a phone column whatever it was labelled."""
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        return new_pipeline_plan(
-            columns=[
-                {"header": "clinic_name", "maps_to": "company.name"},
-                {"header": "contact_name", "maps_to": "contact.first_name"},
-                {"header": "whatsapp", "maps_to": "skip"},
-            ],
-            dedupe_key="none",
-        )
-
-    rows = [
-        {"clinic_name": "Demokrat", "contact_name": "Жакупов Рашид", "whatsapp": "77711360858"},
-        {"clinic_name": "VIP Dent", "contact_name": "Утегенов Айбек", "whatsapp": "77071778989"},
-    ]
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        plan, provider, warning = await planner_module.build_import_plan(
-            headers=["clinic_name", "contact_name", "whatsapp"],
-            rows=rows,
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert provider == "openai"
-    assert {column.header: column.maps_to for column in plan.columns}["whatsapp"] == (
-        "contact.whatsapp"
-    )
-    assert warning is not None and "whatsapp" in warning
-
-    # And the file now imports instead of being rejected whole.
-    parsed = ParsedCSV(headers=["clinic_name", "contact_name", "whatsapp"], rows=rows)
-    normalized = _normalize(parsed, plan)
-    assert len(normalized.rows) == 2
-    assert normalized.invalid == []
-
-
-async def test_an_already_mapped_contact_channel_is_left_alone() -> None:
-    """The repair exists for a plan with no channel at all; it must not second-
-    guess a planner that already mapped one."""
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        return new_pipeline_plan()
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        plan, _, warning = await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": "новый"}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert {column.header: column.maps_to for column in plan.columns}["Статус"] == "skip"
-    assert warning is None
-
-
 def test_a_skipped_row_says_which_half_is_missing() -> None:
     """A bare count leaves the owner with a file they can see is full and no way
     to tell what the import disagreed with."""
@@ -1050,133 +861,3 @@ def test_a_skipped_row_says_which_half_is_missing() -> None:
     )
     reasons = [row["reason"] for row in _normalize(parsed, plan).invalid]
     assert reasons == ["Нет телефона, email или WhatsApp", "Нет имени клиента"]
-
-
-async def test_an_organisation_column_filed_as_a_custom_field_is_promoted() -> None:
-    """The column naming the client's business is what a card is titled by. Left
-    in a custom field it is invisible everywhere that matters, and every card
-    falls back to the contact person's name."""
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        return new_pipeline_plan(
-            columns=[
-                {"header": "clinic_name", "maps_to": "custom:clinic_names"},
-                {"header": "contact_name", "maps_to": "contact.first_name"},
-                {"header": "whatsapp", "maps_to": "contact.whatsapp"},
-            ],
-            custom_fields=[
-                {
-                    "key": "clinic_names",
-                    "name": "Клиника",
-                    "entity_type": "lead",
-                    "field_type": "text",
-                }
-            ],
-            dedupe_key="whatsapp",
-        )
-
-    rows = [{"clinic_name": "Demokrat", "contact_name": "Жакупов Рашид", "whatsapp": "77711360858"}]
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        plan, _, warning = await planner_module.build_import_plan(
-            headers=["clinic_name", "contact_name", "whatsapp"],
-            rows=rows,
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert {column.header: column.maps_to for column in plan.columns}["clinic_name"] == (
-        "company.name"
-    )
-    assert warning is not None and "clinic_name" in warning
-
-    # And the card is now titled by the clinic rather than by the person.
-    parsed = ParsedCSV(headers=["clinic_name", "contact_name", "whatsapp"], rows=rows)
-    row = _normalize(parsed, plan).rows[0]
-    assert row.lead_title == "Demokrat"
-    assert row.contact["first_name"] == "Жакупов Рашид"
-
-
-async def test_a_company_column_the_planner_mapped_correctly_is_left_alone() -> None:
-    async def fake(**_: Any) -> dict[str, Any]:
-        return new_pipeline_plan(
-            columns=[
-                {"header": "clinic_name", "maps_to": "company.name"},
-                {"header": "contact_name", "maps_to": "contact.first_name"},
-                {"header": "whatsapp", "maps_to": "contact.whatsapp"},
-            ],
-            dedupe_key="whatsapp",
-        )
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        _, _, warning = await planner_module.build_import_plan(
-            headers=["clinic_name", "contact_name", "whatsapp"],
-            rows=[{"clinic_name": "Demokrat", "contact_name": "Ж", "whatsapp": "77711360858"}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert warning is None
-
-
-async def test_a_closing_stage_falling_silent_is_not_reported_as_lost_work() -> None:
-    """A WON/LOST stage is meant to be silent -- there is nothing left to pursue
-    once a deal closes. Reaching that state is the intended configuration, so
-    sending the owner to the editor over it is a false alarm."""
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        plan = new_pipeline_plan()
-        # A closing stage the model wrongly left driving: ai_enabled with no
-        # required_fields and on_complete 'stay' can never advance.
-        plan["stages"][1]["ai"] = {"goal": "Дожать", "transition": {"on_complete": "stay"}}
-        return plan
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        plan, provider, warning = await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": ""}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert provider == "openai"
-    assert warning is None, "the owner has nothing to check on a closed-deal stage"
-    # The stage is still there, and now correctly silent.
-    assert [stage.name for stage in plan.stages] == ["Новые", "Клиент"]
-    assert plan.stages[1].ai.ai_enabled is False
-
-
-async def test_silent_repairs_still_consume_the_repair_budget() -> None:
-    """A plan needing endless repairs must stop at the budget even when none of
-    them are worth reporting -- otherwise it loops instead of falling back."""
-
-    async def fake(**_: Any) -> dict[str, Any]:
-        plan = new_pipeline_plan()
-        plan["stages"] = [
-            {
-                "name": f"Этап {index}",
-                "probability": 0,
-                "type": "LOST",
-                "ai": {"goal": "Дожать", "transition": {"on_complete": "stay"}},
-            }
-            for index in range(planner_module.MAX_REPAIRS + 2)
-        ]
-        return plan
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(planner_module, "structured_response", fake)
-        _, provider, warning = await planner_module.build_import_plan(
-            headers=["Имя", "Телефон", "Email", "Статус"],
-            rows=[{"Имя": "Айгуль", "Телефон": "+77010000001", "Email": "", "Статус": ""}],
-            pipeline_id=None,
-            existing_pipeline=None,
-            business_context="",
-        )
-
-    assert provider == "deterministic_fallback"
-    assert warning is not None and "invalid" in warning

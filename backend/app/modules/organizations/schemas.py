@@ -97,7 +97,7 @@ class OrganizationUpdate(BaseModel):
     business_type: str = Field(min_length=1, max_length=120)
 
     @model_validator(mode="after")
-    def _timezone_exists(self) -> "OrganizationUpdate":
+    def _timezone_exists(self) -> OrganizationUpdate:
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
         try:

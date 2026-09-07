@@ -16,14 +16,17 @@ from app.modules.pipelines.stage_config import StageConfig
 STAGE = StageConfig.model_validate({"goal": "Довести до встречи"})
 
 
-def test_reactive_reply_prompt_forbids_placeholders_and_self_introduction() -> None:
+def test_reactive_reply_prompt_forbids_placeholders_and_an_invented_identity() -> None:
     instructions = llm_module.build_instructions(
         STAGE, {"neutral"}, "Стоматология: имплантация и лечение"
     )
-    assert "[Ваше Имя]" in instructions or "placeholder" in instructions.casefold()
-    assert "never introduce yourself" in instructions.casefold() or (
-        "never" in instructions.casefold() and "name the business" in instructions.casefold()
-    )
+    lowered = instructions.casefold()
+    assert "[Ваше Имя]" in instructions or "placeholder" in lowered
+    # The rule is stated as a constraint on where a name may come from rather than
+    # as "never introduce yourself": the model may not invent a sender, and may use
+    # a company name only when the owner's own business context supplies one.
+    assert "never invent a sender identity" in lowered
+    assert "company name only if known from business context" in lowered
 
 
 def test_reactive_reply_prompt_carries_the_business_context() -> None:
@@ -33,20 +36,18 @@ def test_reactive_reply_prompt_carries_the_business_context() -> None:
     assert "Стоматология: имплантация и лечение" in instructions
 
 
-def test_a_pending_question_is_woven_in_rather_than_asked_as_a_separate_message() -> None:
-    """Without this the engine used to discard the model's own reply outright and
-    substitute the raw static question text -- ignoring whatever the client had
-    just actually written, even a confused "what are you talking about?"."""
-    instructions = llm_module.build_instructions(
-        STAGE, {"neutral"}, "", "Какой у вас бюджет на этот проект?"
-    )
-    assert "Какой у вас бюджет на этот проект?" in instructions
-    assert "address what the client" in instructions.casefold()
+def test_the_prompt_asks_for_at_most_one_clarification() -> None:
+    """What replaced the stage questionnaire.
 
-
-def test_no_pending_question_omits_the_weaving_instruction() -> None:
-    instructions = llm_module.build_instructions(STAGE, {"neutral"}, "")
-    assert "address what the client" not in instructions.casefold()
+    A pending question used to be woven into the reply; the engine no longer runs
+    a questionnaire at all (`turn.py` passes `pending_question=None`), and the
+    single rule that survives is the one that mattered — do not interrogate, and
+    never re-ask something already answered.
+    """
+    lowered = llm_module.build_instructions(STAGE, {"neutral"}, "").casefold()
+    assert "at most one necessary clarification" in lowered
+    assert "never repeat a question that is already answered" in lowered
+    assert "do not interrogate the client to fill a checklist" in lowered
 
 
 def test_first_contact_prompt_requires_an_honest_cold_opening() -> None:
@@ -63,7 +64,7 @@ def test_first_contact_prompt_requires_an_honest_cold_opening() -> None:
     assert "Стоматология: имплантация и лечение" in instructions
 
 
-def test_reminder_prompt_also_forbids_self_introduction() -> None:
+def test_reminder_prompt_also_forbids_an_invented_identity() -> None:
     instructions = touch_module._instructions(
         STAGE,
         1,
@@ -71,7 +72,11 @@ def test_reminder_prompt_also_forbids_self_introduction() -> None:
         is_first_contact=False,
         business_context="",
     )
-    assert "name the business" in instructions.casefold()
+    lowered = instructions.casefold()
+    assert "you have no personal sender name" in lowered
+    assert "never write a placeholder" in lowered
+    # With no business context there is no name to use, so none may appear.
+    assert "only when it is explicitly present in the business context" in lowered
 
 
 def test_an_available_material_tells_the_model_it_will_be_attached() -> None:

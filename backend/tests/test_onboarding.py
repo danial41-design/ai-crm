@@ -37,7 +37,6 @@ from app.models import (
     PipelineTransition,
     User,
 )
-from app.modules.ai_agent.provider import AIProviderUnavailable
 from app.modules.hitl.service import cancel_pending_action
 from app.modules.leads.schemas import LeadCreate, LeadMove
 from app.modules.leads.service import create_lead, move_lead
@@ -118,17 +117,18 @@ async def _count(session: AsyncSession, model: Any) -> int:
 
 
 def stub_blueprint(monkeypatch: pytest.MonkeyPatch, blueprint: dict[str, Any]) -> None:
-    async def fake(**_: Any) -> dict[str, Any]:
-        return blueprint
+    """Pin the blueprint the preview is built from.
 
-    monkeypatch.setattr(onboarding_service, "structured_response", fake)
+    `generate_blueprint` used to ask a model and was stubbed at its own
+    `structured_response`. It returns a fixed funnel now, so the seam moved out
+    one level — these tests are about validation, preview and apply, and they
+    still need to choose what is being validated, previewed and applied.
+    """
 
+    async def fake(_description: str) -> tuple[CRMBlueprint, str, str | None]:
+        return CRMBlueprint.model_validate(blueprint), "stubbed", None
 
-def stub_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake(**_: Any) -> dict[str, Any]:
-        raise AIProviderUnavailable("no key in tests")
-
-    monkeypatch.setattr(onboarding_service, "structured_response", fake)
+    monkeypatch.setattr(onboarding_service, "generate_blueprint", fake)
 
 
 def stage_payload(name: str, probability: int, type_: str = "OPEN") -> dict[str, Any]:
@@ -143,6 +143,10 @@ def stage_payload(name: str, probability: int, type_: str = "OPEN") -> dict[str,
             "questions_enabled": not terminal,
             "goal": "" if terminal else f"Продвинуть клиента после «{name}»",
             "transition": {"on_complete": "stay" if terminal else "next"},
+            # A closed stage stops writing first as well as replying. `TouchPolicy`
+            # is enabled by default, and a stage that still starts conversations
+            # needs a goal — so a terminal stage with neither is invalid.
+            **({"touch": {"enabled": False, "max_touches": 0}} if terminal else {}),
         },
     }
 
@@ -411,16 +415,37 @@ async def test_preview_creates_no_crm_objects(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
-async def test_provider_outage_falls_back_to_a_deterministic_blueprint(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_onboarding_needs_no_ai_provider_at_all() -> None:
+    """The funnel is fixed, so a preview cannot fail on a missing API key.
+
+    This used to be "the provider is down, fall back". There is no provider in
+    this path any more — `generate_blueprint` always returns the same five B2B
+    stages so a model cannot reshape the funnel underneath the operator. Nothing
+    is stubbed here.
+    """
     fixture = await Fixture().setup()
     try:
-        stub_unavailable(monkeypatch)
         preview = await create_preview(fixture.session, fixture.actor, DESCRIPTION)
-        assert preview["provider"] == "deterministic_fallback"
+        assert preview["provider"] == "deterministic_b2b_standard"
         assert preview["status"] == "confirmation_required"
         assert preview["blueprint"]["pipeline_name"] == fallback_blueprint().pipeline_name
+    finally:
+        await fixture.close()
+
+
+@pytest.mark.asyncio
+async def test_the_business_description_reaches_the_autopilot_context() -> None:
+    """The description no longer shapes the stages, but it is not discarded:
+    it is the business context the agent writes from."""
+    fixture = await Fixture().setup()
+    try:
+        preview = await create_preview(fixture.session, fixture.actor, "Стоматология в Астане")
+        settings = preview["blueprint"]["organization"]["settings"]
+        assert settings["autopilot"]["business_context"] == "Стоматология в Астане"
+
+        # An empty description leaves no context behind rather than an empty one.
+        blank = await create_preview(fixture.session, fixture.actor, "   ")
+        assert (blank["blueprint"].get("organization") or {}).get("settings", {}) == {}
     finally:
         await fixture.close()
 

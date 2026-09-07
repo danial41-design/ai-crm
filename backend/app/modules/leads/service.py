@@ -423,6 +423,30 @@ async def create_client(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "contact_id is not accepted when creating a client",
         )
+    # A client filed under an organization must be filed under one of *this*
+    # organization's, or the reference would leak a row across tenants.
+    await _tenant_exists(session, Company, actor, data.contact.company_id)
+    # `contacts` is unique on (organization, phone). Without this check the insert
+    # below raises an IntegrityError that surfaces as a 500 and a stack trace; the
+    # operator's actual situation — "this person is already in the base" — is worth
+    # saying plainly, and the id lets the client open the existing card.
+    if data.contact.phone:
+        duplicate = (
+            await session.execute(
+                select(Contact.id).where(
+                    Contact.organization_id == actor.organization_id,
+                    Contact.phone == data.contact.phone,
+                )
+            )
+        ).scalar_one_or_none()
+        if duplicate:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                {
+                    "message": "Клиент с таким телефоном уже есть",
+                    "contact_id": str(duplicate),
+                },
+            )
     contact = Contact(
         organization_id=actor.organization_id,
         **data.contact.model_dump(),
