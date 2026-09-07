@@ -1,10 +1,11 @@
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import Date, DateTime, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext, RecordScope
@@ -59,6 +60,8 @@ ALLOWED_UPDATE_FIELDS = {
         "whatsapp",
         "telegram",
         "instagram",
+        "birth_date",
+        "gender",
         "company_id",
         "responsible_membership_id",
         "custom_data",
@@ -216,6 +219,32 @@ async def _validate_crm_payload(
         )
 
 
+def _coerce_temporal(row: Any, values: dict[str, Any]) -> None:
+    """Turn ISO strings into the date/datetime objects their columns expect.
+
+    ``EntityPatch.values`` is ``dict[str, Any]``, so a PATCH body reaches this
+    layer as raw JSON with no model to coerce it: a date arrives as ``str`` and
+    is handed straight to ``setattr``. The driver then rejects it at flush time
+    and the caller gets a 500 for what is really a well-formed request. Parsing
+    here keeps the failure a 422 with a message that names the field.
+    """
+    for key, value in list(values.items()):
+        if not isinstance(value, str):
+            continue
+        column = row.__table__.columns.get(key)
+        if column is None:
+            continue
+        is_date = isinstance(column.type, Date) and not isinstance(column.type, DateTime)
+        if not is_date and not isinstance(column.type, DateTime):
+            continue
+        try:
+            values[key] = date.fromisoformat(value) if is_date else datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, f"Invalid date value for {key}"
+            ) from exc
+
+
 def serialize(item: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for column in item.__table__.columns:
@@ -348,6 +377,7 @@ async def update_entity(
     if expected_version is not None and hasattr(row, "version"):
         if row.version != expected_version:
             raise HTTPException(status.HTTP_409_CONFLICT, "Entity changed; refresh before updating")
+    _coerce_temporal(row, values)
     await _validate_crm_payload(session, actor, kind, values, creating=False)
     old = {key: getattr(row, key) for key in values}
     for key, value in values.items():

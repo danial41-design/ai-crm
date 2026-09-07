@@ -38,6 +38,7 @@ from app.modules.integrations.waha import (
     chat_id_for_phone,
     download_media,
     fetch_chat_history,
+    phone_digits,
     phone_from_chat_id,
     resolve_phone_chat_id,
     send_text,
@@ -480,6 +481,71 @@ async def _describe_media(
     return transcript or "[Голосовое сообщение — распознать не удалось]", "voice"
 
 
+#: How many trailing digits identify a subscriber for the coarse lookup. Short
+#: enough to survive a missing country code, long enough that two real clients in
+#: one organization colliding on it is vanishingly unlikely — and a collision is
+#: caught anyway, because an ambiguous match is dropped rather than guessed at.
+_PHONE_SUFFIX = 9
+
+
+async def _contacts_by_phone(
+    session: AsyncSession, organization_id: UUID, phone: str
+) -> list[Contact]:
+    """Find the CRM contacts a WhatsApp number belongs to, by digits.
+
+    ``phone_from_chat_id`` yields bare digits (``77010000001``) while a contact is
+    stored the way it was entered — the client form, the CSV import and the
+    onboarding seed all write E.164 (``+77010000001``), and imported books also
+    contain ``87010000001`` and ``+7 701 000 00 01``. Comparing the two as strings
+    matched none of those, so an inbound message from a known client was logged as
+    an unknown sender and silently dropped.
+
+    The exact forms are tried first because both columns are indexed; the suffix
+    scan only runs when that finds nothing, and is bounded to one organization.
+    """
+    digits = phone_digits(phone)
+    if not digits:
+        return []
+    # `8XXXXXXXXXX` and `7XXXXXXXXXX` are the same Kazakh/Russian number written
+    # two ways, so a contact filed under either has to be reachable from the other.
+    national = f"7{digits[1:]}" if digits.startswith("8") else digits
+    literals = {digits, f"+{digits}", national, f"+{national}"}
+    if national.startswith("7"):
+        literals |= {f"8{national[1:]}", f"+8{national[1:]}"}
+
+    exact = list(
+        (
+            await session.execute(
+                select(Contact).where(
+                    Contact.organization_id == organization_id,
+                    or_(Contact.phone.in_(literals), Contact.whatsapp.in_(literals)),
+                )
+            )
+        ).scalars()
+    )
+    if exact:
+        return exact
+
+    suffix = f"%{national[-_PHONE_SUFFIX:]}"
+    candidates = (
+        await session.execute(
+            select(Contact).where(
+                Contact.organization_id == organization_id,
+                or_(Contact.phone.like(suffix), Contact.whatsapp.like(suffix)),
+            )
+        )
+    ).scalars()
+    # The LIKE only narrows; equality is decided on digits so formatting cannot
+    # make two spellings of one number look like two different people.
+    return [
+        contact
+        for contact in candidates
+        if national
+        in {phone_digits(contact.phone or ""), phone_digits(contact.whatsapp or "")}
+        or digits in {phone_digits(contact.phone or ""), phone_digits(contact.whatsapp or "")}
+    ]
+
+
 async def record_inbound(
     session: AsyncSession,
     actor: ActorContext,
@@ -542,16 +608,7 @@ async def record_inbound(
         if duplicate is not None:
             return None
 
-    contacts = list(
-        (
-            await session.execute(
-                select(Contact).where(
-                    Contact.organization_id == integration.organization_id,
-                    or_(Contact.phone == phone, Contact.whatsapp == phone),
-                )
-            )
-        ).scalars()
-    )
+    contacts = await _contacts_by_phone(session, integration.organization_id, phone)
     if len(contacts) != 1:
         if len(contacts) > 1:
             logger.warning(

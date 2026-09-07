@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 /* ==========================================================================
    Overlays: sheets, popovers and menus.
@@ -240,17 +241,46 @@ type PopoverProps = {
   children: (close: () => void) => React.ReactNode;
 };
 
+/** Where an open panel sits, measured from the trigger when it opens. */
+type Anchor = { top: number; bottom: number; left: number; right: number; docked: boolean };
+
+/** Enough room for a short menu; below this the panel opens upwards instead. */
+const MIN_ROOM = 220;
+const GAP = 6;
+const EDGE = 8;
+
 /**
  * An anchored popover in the macOS idiom: opens under its trigger, closes on
- * Escape, on an outside pointer-down, and on any scroll of the page beneath it.
+ * Escape and on an outside pointer-down.
+ *
+ * The panel is rendered through a portal into `document.body` rather than next
+ * to its trigger. Anchoring it in place looked simpler but made every popover a
+ * hostage of its surroundings: the row menus in the client table sit inside a
+ * frame that clips and scrolls, so an absolutely positioned panel was cut off
+ * on the last row, and the table's own width leaked out to the page. A fixed,
+ * portalled panel is measured against the viewport and belongs to no scroll
+ * container, so neither can happen.
  */
 export function Popover({ trigger, align = "start", dock = false, label, className = "", children }: PopoverProps) {
-  const [open, setOpen] = useState(false);
-  const wrap = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<Anchor | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const wasOpen = useRef(false);
-  const close = useCallback(() => setOpen(false), []);
+  const open = anchor !== null;
+  const close = useCallback(() => setAnchor(null), []);
+
+  const measure = useCallback((): Anchor | null => {
+    const element = button.current;
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      right: rect.right,
+      docked: dock && window.matchMedia("(max-width: 639px)").matches,
+    };
+  }, [dock]);
 
   // Focus goes back to the trigger on close — in an effect, so `close` itself
   // stays a plain state setter that can be handed to children during render.
@@ -262,21 +292,31 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
   useEffect(() => {
     if (!open) return;
     function onDown(event: PointerEvent) {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!panel.current?.contains(target) && !button.current?.contains(target)) setAnchor(null);
     }
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.stopPropagation();
-        close();
+        setAnchor(null);
       }
+    }
+    // Re-measured rather than closed on scroll: the panel is fixed, so without
+    // this it would stay behind while its trigger moved away underneath it.
+    function reposition() {
+      setAnchor(measure());
     }
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
     return () => {
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", reposition, true);
+      window.removeEventListener("resize", reposition);
     };
-  }, [open, close]);
+  }, [open, measure]);
 
   // Move focus in only after the panel exists, so keyboard users land inside it
   // rather than continuing past the trigger.
@@ -284,25 +324,43 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
     if (open) panel.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
   }, [open]);
 
+  let style: React.CSSProperties = {};
+  if (anchor && !anchor.docked) {
+    const below = window.innerHeight - anchor.bottom;
+    const flip = below < MIN_ROOM && anchor.top > below;
+    style = {
+      position: "fixed",
+      maxHeight: (flip ? anchor.top : below) - GAP - EDGE,
+      ...(flip ? { bottom: window.innerHeight - anchor.top + GAP } : { top: anchor.bottom + GAP }),
+      // Pinned to whichever edge the caller asked for, then clamped so a trigger
+      // near the window edge cannot push the panel off it.
+      ...(align === "end"
+        ? { right: Math.max(EDGE, window.innerWidth - anchor.right) }
+        : { left: Math.max(EDGE, Math.min(anchor.left, window.innerWidth - EDGE)) }),
+      ["--ap-origin" as string]: `${flip ? "bottom" : "top"} ${align === "end" ? "right" : "left"}`,
+    };
+  }
+
   return (
-    <div ref={wrap} className="relative">
-      {trigger({ open, onClick: () => setOpen((value) => !value), ref: button })}
-      {open && (
-        <div
-          ref={panel}
-          role="dialog"
-          aria-label={label}
-          style={{ ["--ap-origin" as string]: align === "end" ? "top right" : "top left" }}
-          className={`ap-pop z-[75] overflow-hidden rounded-[14px] border border-line bg-panel shadow-pop
-                      ${dock
-                        ? "max-sm:ap-sheet max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-[80] max-sm:max-h-[85dvh] max-sm:rounded-b-none max-sm:rounded-t-[20px] sm:absolute sm:top-[calc(100%+6px)]"
-                        : "absolute top-[calc(100%+6px)]"}
-                      ${align === "end" ? "sm:right-0" : "sm:left-0"} ${className}`}
-        >
-          {children(close)}
-        </div>
-      )}
-    </div>
+    <>
+      {trigger({ open, onClick: () => setAnchor((current) => (current ? null : measure())), ref: button })}
+      {anchor !== null &&
+        createPortal(
+          <div
+            ref={panel}
+            role="dialog"
+            aria-label={label}
+            style={style}
+            className={`ap-pop z-[75] flex flex-col overflow-hidden rounded-[14px] border border-line bg-panel shadow-pop
+                        ${anchor.docked
+                          ? "ap-sheet fixed inset-x-0 bottom-0 z-[80] max-h-[85dvh] rounded-b-none rounded-t-[20px]"
+                          : ""} ${className}`}
+          >
+            {children(close)}
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
@@ -332,7 +390,9 @@ export function Menu({
   return (
     <Popover trigger={trigger} align={align} label={label} className="w-[248px] p-1.5">
       {(close) => (
-        <ul className="flex flex-col">
+        // Scrolls inside the panel: `maxHeight` is set from the room below the
+        // trigger, so a long menu near the bottom of the window still opens.
+        <ul className="flex min-h-0 flex-col overflow-y-auto overscroll-contain">
           {items.map((item, index) =>
             item === "separator" ? (
               <li key={`sep-${index}`} aria-hidden="true" className="my-1.5 h-px bg-line" />

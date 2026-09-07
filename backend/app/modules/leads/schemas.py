@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -29,6 +29,11 @@ class ClientContactCreate(BaseModel):
     whatsapp: str | None = Field(default=None, max_length=50)
     telegram: str | None = Field(default=None, max_length=120)
     instagram: str | None = Field(default=None, max_length=120)
+    birth_date: date | None = None
+    gender: str | None = Field(default=None, max_length=16)
+    #: The organization this client belongs to, when the client is one. Validated
+    #: against the tenant before use, like every other reference on this path.
+    company_id: UUID | None = None
 
 
 class LeadClientCreate(BaseModel):

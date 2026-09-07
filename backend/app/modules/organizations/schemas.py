@@ -107,7 +107,7 @@ class OrganizationUpdate(BaseModel):
     ai_sender_name: str = Field(default="", max_length=80)
 
     @model_validator(mode="after")
-    def _timezone_exists(self) -> "OrganizationUpdate":
+    def _timezone_exists(self) -> OrganizationUpdate:
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
         try:

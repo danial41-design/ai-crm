@@ -9,11 +9,18 @@ import pytest
 from sqlalchemy import select
 
 from app.models import Contact, Lead, LeadAutopilotState, Message
+from app.modules.engine import schedule as touch_schedule
 from app.modules.engine import touch as touch_module
 from app.modules.engine.schemas import TurnResult
 from app.modules.pipelines.stage_config import StageConfig
-from app.shared.time import utcnow
+from app.shared.time import as_utc, utcnow
 from tests.test_engine import Fixture, stub_reply, stub_send
+
+#: One scan's worth of work in the fairness tests. The scheduler used to cap each
+#: organization separately (`PER_ORG_BATCH_LIMIT`); it now takes a single global
+#: capacity and reschedules whatever does not fit, so the tests pass the capacity
+#: in explicitly rather than reaching for a constant that no longer exists.
+CAPACITY = 25
 
 TOUCH_STAGE = StageConfig.model_validate(
     {
@@ -23,6 +30,25 @@ TOUCH_STAGE = StageConfig.model_validate(
         "touch": {"delay_hours": 24, "max_touches": 2, "stop_after_max": True},
     }
 )
+
+
+def counts(**overrides: int) -> dict[str, int]:
+    """The tally `scan_due` returns, with everything not named left at zero.
+
+    Spelled out through a helper because the scheduler gained `deleted` and
+    `archived` outcomes: a literal in each test would have to be edited again the
+    next time a terminal outcome is added, and each edit is a chance to assert
+    the wrong shape.
+    """
+    return {
+        "sent": 0,
+        "drafted": 0,
+        "skipped": 0,
+        "failed": 0,
+        "deleted": 0,
+        "archived": 0,
+        **overrides,
+    }
 
 
 @pytest.fixture
@@ -62,20 +88,41 @@ def stub_touch_draft(monkeypatch: pytest.MonkeyPatch, reply: str | None) -> list
 
 
 async def _age_last_message(fixture: Fixture, contact_id: Any, hours: float) -> None:
-    """Push every message for this contact into the past by ``hours``.
+    """Move this contact's whole history ``hours`` into the past.
 
     A turn's own reply also creates a Message row, so aging only the newest one
     would leave whichever message that is not the reply still recent -- the
     autopilot measures silence from the most recent of *either* side.
+
+    The schedule is aged with it. Due-ness used to be derived from the age of the
+    last message; the scheduler now keeps a durable plan on `LeadAutopilotState`,
+    so moving only the messages would say "a day has passed" while the stored
+    `next_attempt_at` still pointed at tomorrow.
     """
+    delta = timedelta(hours=hours)
+    target = utcnow() - delta
     rows = list(
         (
             await fixture.session.execute(select(Message).where(Message.contact_id == contact_id))
         ).scalars()
     )
-    target = utcnow() - timedelta(hours=hours)
     for row in rows:
         row.occurred_at = target
+
+    states = list(
+        (
+            await fixture.session.execute(
+                select(LeadAutopilotState)
+                .join(Lead, Lead.id == LeadAutopilotState.lead_id)
+                .where(Lead.contact_id == contact_id)
+            )
+        ).scalars()
+    )
+    for state in states:
+        for field in ("scheduled_for", "next_attempt_at", "last_touch_at", "first_touch_at"):
+            current = getattr(state, field)
+            if current is not None:
+                setattr(state, field, as_utc(current) - delta)
     await fixture.session.commit()
 
 
@@ -98,10 +145,17 @@ def test_an_unknown_timezone_fails_open_rather_than_blocking_forever() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_progress_recorded_yet_is_skipped(
+async def test_a_lead_whose_turn_never_ran_is_planned_rather_than_ignored(
     fixture: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A lead with an inbound message but no `LeadAutopilotState` used to be
+    skipped as "no progress recorded yet". That guard is gone on purpose: the
+    scheduler backfills a durable plan for any eligible lead, which is what stops
+    a lead whose turn never ran — an import, a message that arrived before the
+    autopilot was switched on — from sitting untouched forever.
+    """
     await fixture.connect_waha(monkeypatch)
+    sent = stub_send(monkeypatch)
     calls = stub_touch_draft(monkeypatch, "follow up")
     pipeline, stage1, _stage2 = await fixture.add_pipeline(TOUCH_STAGE)
     contact, lead = await fixture.add_lead(pipeline, stage1)
@@ -109,8 +163,16 @@ async def test_no_progress_recorded_yet_is_skipped(
 
     outcome = await touch_module.run_touch(fixture.session, fixture.organization.id, lead.id)
 
-    assert outcome.status == "skipped"
-    assert calls == []
+    assert outcome.status == "sent"
+    assert sent == ["follow up"]
+    # Nobody from the business has written yet, so this is still a first contact.
+    assert calls[0]["is_first_contact"] is True
+    state = (
+        await fixture.session.execute(
+            select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead.id)
+        )
+    ).scalar_one()
+    assert state.first_touch_at is not None
 
 
 @pytest.mark.asyncio
@@ -247,7 +309,7 @@ async def test_scan_due_finds_and_touches_an_eligible_lead(
 
     result = await touch_module.scan_due(fixture.session)
 
-    assert result == {"sent": 1, "drafted": 0, "skipped": 0, "failed": 0}
+    assert result == counts(sent=1)
     assert sent == ["Здравствуйте, как продвигается решение?"]
 
 
@@ -261,7 +323,7 @@ async def test_scan_due_ignores_leads_whose_last_message_is_recent(
 
     result = await touch_module.scan_due(fixture.session)
 
-    assert result == {"sent": 0, "drafted": 0, "skipped": 0, "failed": 0}
+    assert result == counts()
 
 
 # --- first contact (writing first to a lead that has never been contacted) ---------
@@ -385,7 +447,7 @@ async def test_scan_due_finds_a_lead_with_no_messages_at_all(
 
     result = await touch_module.scan_due(fixture.session)
 
-    assert result == {"sent": 1, "drafted": 0, "skipped": 0, "failed": 0}
+    assert result == counts(sent=1)
     assert sent == ["Здравствуйте!"]
 
 
@@ -401,7 +463,7 @@ async def test_scan_due_does_not_let_one_organizations_backlog_starve_another(
     from app.modules.pipelines.stage_config import SETTINGS_KEY
 
     pipeline, stage1, _stage2 = await fixture.add_pipeline(TOUCH_STAGE)
-    for i in range(touch_module.PER_ORG_BATCH_LIMIT + 20):
+    for i in range(CAPACITY + 20):
         contact = Contact(
             organization_id=fixture.organization.id,
             first_name="Клиент",
@@ -477,19 +539,37 @@ async def test_scan_due_does_not_let_one_organizations_backlog_starve_another(
     fixture.session.add(other_lead)
     await fixture.session.commit()
 
-    seen_org_ids: list[Any] = []
+    seen_lead_ids: list[Any] = []
 
     async def fake_run_touch(
         session: Any, organization_id: Any, lead_id: Any
     ) -> touch_module.TouchOutcome:
-        seen_org_ids.append(organization_id)
+        seen_lead_ids.append(lead_id)
         return touch_module.TouchOutcome("skipped", "stub")
 
     monkeypatch.setattr(touch_module, "run_touch", fake_run_touch)
 
-    await touch_module.scan_due(fixture.session, limit=touch_module.PER_ORG_BATCH_LIMIT)
+    await touch_module.scan_due(fixture.session, limit=CAPACITY)
 
-    assert other_org.id in seen_org_ids
+    # Only capacity ran, and — this is the part that matters — every lead that did
+    # not fit was pushed to a later attempt instead of being silently left at the
+    # head of the queue. Without that, the same over-subscribed organization wins
+    # the same slots on every scan and nobody behind it is ever reached.
+    assert len(seen_lead_ids) == CAPACITY
+    postponed = list(
+        (
+            await fixture.session.execute(
+                select(LeadAutopilotState).where(
+                    LeadAutopilotState.lead_id.not_in(seen_lead_ids),
+                    LeadAutopilotState.next_attempt_at.is_not(None),
+                )
+            )
+        ).scalars()
+    )
+    assert postponed, "leads that did not fit must be rescheduled, not dropped"
+    now = utcnow()
+    assert all(as_utc(state.next_attempt_at) > now for state in postponed)
+    assert {state.touch_status for state in postponed} == {touch_schedule.RETRY}
 
 
 @pytest.mark.asyncio
@@ -513,7 +593,7 @@ async def test_a_drafted_but_unsent_lead_does_not_block_fresh_leads_forever(
     await fixture.session.commit()
     pipeline, stage1, _stage2 = await fixture.add_pipeline(TOUCH_STAGE)
 
-    for i in range(touch_module.PER_ORG_BATCH_LIMIT):
+    for i in range(CAPACITY):
         contact = Contact(
             organization_id=fixture.organization.id,
             first_name="Клиент",
@@ -549,7 +629,7 @@ async def test_a_drafted_but_unsent_lead_does_not_block_fresh_leads_forever(
     stub_send(monkeypatch)
     stub_touch_draft(monkeypatch, "Здравствуйте!")
 
-    await touch_module.scan_due(fixture.session, limit=touch_module.PER_ORG_BATCH_LIMIT)
+    await touch_module.scan_due(fixture.session, limit=CAPACITY)
 
     draft = (
         await fixture.session.execute(

@@ -23,7 +23,6 @@ from app.modules.pipelines.stage_config import (
     ScenarioPriority,
     StageConfig,
     consistency_rules,
-    language_rule,
     priority_for,
     read_stage_config,
     unknown_target_stages,
@@ -341,19 +340,6 @@ async def test_creating_a_stage_that_routes_nowhere_is_rejected() -> None:
     await engine.dispose()
 
 
-def test_every_prompt_that_asks_for_a_stage_config_carries_the_same_rules() -> None:
-    """These rules live in @model_validators, so a model can only learn them from
-    the prompt. Two callers drifting apart is exactly how a stage that "never
-    advances" reached production: the onboarding prompt named the rule and the
-    import prompt did not."""
-    from app.modules.csv_import.planner import _instructions
-    from app.modules.onboarding.service import _stage_ai_instructions
-
-    rules = consistency_rules()
-    assert rules in _instructions()
-    assert rules in _stage_ai_instructions()
-
-
 def test_the_rules_cover_the_validators_that_reject_a_whole_plan() -> None:
     """A validator without a matching sentence here is one no model is told about."""
     rules = consistency_rules().casefold()
@@ -367,17 +353,6 @@ def test_the_rules_cover_the_validators_that_reject_a_whole_plan() -> None:
         "won or lost",
     ):
         assert phrase.casefold() in rules, phrase
-
-
-def test_every_prompt_that_asks_for_a_stage_config_sets_the_language() -> None:
-    """A funnel is text the owner reads daily and wording the agent sends to their
-    clients, so no caller may quietly let the model answer in English."""
-    from app.modules.csv_import.planner import _instructions
-    from app.modules.onboarding.service import _stage_ai_instructions
-
-    rule = language_rule()
-    assert rule in _instructions()
-    assert rule in _stage_ai_instructions()
 
 
 def test_a_required_field_carries_a_human_label_beside_its_identifier() -> None:

@@ -8,7 +8,6 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models import LeadAutopilotState, PipelineStage, PipelineTransition
-from app.modules.ai_agent.provider import AIProviderUnavailable
 from app.modules.csv_import import planner
 from app.modules.csv_import.service import _resolve_or_create_pipeline
 from app.modules.engine import llm
@@ -90,28 +89,23 @@ def test_onboarding_and_csv_fallback_share_the_exact_configurations():
     assert [stage.model_dump(mode="json") for stage in imported.stages] == default_stage_presets()
 
 
-@pytest.mark.parametrize("available", [True, False])
-async def test_csv_uses_presets_with_or_without_provider(monkeypatch, available):
-    raw = planner.deterministic_plan(
-        headers=["phone"], pipeline_id=None, existing_pipeline=None
-    ).model_dump(mode="json")
-    raw["stages"][0]["ai"]["goal"] = "An LLM should not replace the agreed goal"
-    raw["stages"][0]["ai"]["scenarios"] = []
+async def test_csv_import_always_uses_the_agreed_presets():
+    """No input to the planner can replace the agreed stage configuration.
 
-    async def provider(**kwargs):
-        if not available:
-            raise AIProviderUnavailable("offline test")
-        return raw
-
-    monkeypatch.setattr(planner, "structured_response", provider)
-    plan, _, _ = await planner.build_import_plan(
+    This used to be parametrised over "provider available / unavailable", because
+    a model proposed the funnel and the presets were the fallback. The planner
+    consults no model now, so the guarantee is structural rather than a fallback:
+    neither the rows nor the business context can reach the stages.
+    """
+    plan, provider, warning = await planner.build_import_plan(
         headers=["phone"],
         rows=[{"phone": "+77010000001"}],
         pipeline_id=None,
         existing_pipeline=None,
-        business_context="Компания теста",
+        business_context="Компания теста, которая очень хочет свою воронку",
     )
     assert [stage.model_dump(mode="json") for stage in plan.stages] == default_stage_presets()
+    assert (provider, warning) == ("deterministic", None)
 
 
 async def test_real_onboarding_persists_defaults_and_business_context():

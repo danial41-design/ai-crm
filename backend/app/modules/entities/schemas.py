@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Self
 from uuid import UUID
@@ -24,6 +24,8 @@ class ContactPayload(StrictPayload):
     whatsapp: str | None = Field(default=None, max_length=50)
     telegram: str | None = Field(default=None, max_length=120)
     instagram: str | None = Field(default=None, max_length=120)
+    birth_date: date | None = None
+    gender: str | None = Field(default=None, max_length=16)
     company_id: UUID | None = None
     responsible_membership_id: UUID | None = None
     custom_data: dict[str, Any] = Field(default_factory=dict)

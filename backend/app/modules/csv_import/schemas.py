@@ -37,7 +37,7 @@ class InitialTouchPlan(BaseModel):
     interval_minutes: int = Field(default=10, ge=8, le=13)
 
     @model_validator(mode="after")
-    def _valid_daytime_window(self) -> "InitialTouchPlan":
+    def _valid_daytime_window(self) -> InitialTouchPlan:
         if self.start_hour >= self.end_hour:
             raise ValueError("end_hour must be after start_hour")
         return self
