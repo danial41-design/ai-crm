@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
+import Script from "next/script";
 import "./globals.css";
 
 // Variable axis: two files instead of eight, and every weight the landing
@@ -47,7 +48,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="ru" className={inter.variable} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: bootstrap }} />
+        <Script id="workspace-bootstrap" strategy="beforeInteractive">
+          {bootstrap}
+        </Script>
       </head>
       <body>{children}</body>
     </html>

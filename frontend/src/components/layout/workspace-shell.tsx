@@ -101,7 +101,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               onAIOpen={setAI}
             />
             <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
-              <div className="ap-safe-b mx-auto w-full max-w-[1440px] p-4 md:p-6">{children}</div>
+              <div className={`ap-safe-b mx-auto w-full p-4 md:p-6 ${pathname === "/lessons" ? "max-w-none" : "max-w-[1440px]"}`}>{children}</div>
             </main>
           </div>
         </div>

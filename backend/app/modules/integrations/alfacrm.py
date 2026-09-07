@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext
@@ -164,11 +165,22 @@ class AlfaClient:
         result: list[dict[str, Any]] = []
         for page in range(500):
             data = await self._post(path, {**(filters or {}), "page": page, "pageSize": 500})
-            items = data.get("items") or []
+            # Most v2api installations return {items, total}. Some older
+            # installations wrap that page in {data: {...}} or {result: {...}}.
+            # Treating those variants as an empty list made a valid login look
+            # like an account without any branches.
+            payload: dict[str, Any] = data
+            for wrapper in ("data", "result"):
+                candidate = data.get(wrapper)
+                if isinstance(candidate, dict) and isinstance(candidate.get("items"), list):
+                    payload = candidate
+                    break
+
+            items = payload.get("items") or []
             if not isinstance(items, list):
                 raise RuntimeError("поле items имеет неверный формат")
             result.extend(item for item in items if isinstance(item, dict))
-            raw_total = data.get("total")
+            raw_total = payload.get("total")
             total = int(raw_total) if raw_total is not None else None
             if (
                 not items
@@ -200,6 +212,17 @@ def _phone(value: Any) -> str | None:
         digits = re.sub(r"\D", "", str(raw or ""))
         if 10 <= len(digits) <= 15:
             return digits
+    return None
+
+
+def _email(value: Any) -> str | None:
+    """Return one usable e-mail from AlphaCRM's string/list/object variants."""
+    candidates = value if isinstance(value, list) else [value]
+    for item in candidates:
+        raw = item.get("email") or item.get("value") if isinstance(item, dict) else item
+        address = str(raw or "").strip()
+        if "@" in address and " " not in address:
+            return address[:320]
     return None
 
 
@@ -277,9 +300,21 @@ async def _collect(
 ) -> list[dict[str, Any]]:
     try:
         return await client.all(f"{branch}/{path}", filters)
-    except RuntimeError as exc:
-        errors.append(f"Филиал {branch}, {entity}: {exc}")
+    except (RuntimeError, HTTPException) as exc:
+        message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        errors.append(f"Филиал {branch}, {entity}: {message}")
         return []
+
+
+async def _commit_section(session: AsyncSession, errors: list[str], section: str) -> bool:
+    """Persist one import section without letting a later section undo it."""
+    try:
+        await session.commit()
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        errors.append(f"Раздел {section} не сохранён: {type(exc).__name__}")
+        return False
+    return True
 
 
 async def _first_pipeline(session: AsyncSession, org_id) -> tuple[Pipeline, PipelineStage] | None:
@@ -308,6 +343,7 @@ async def _project_customer(
 ) -> None:
     name = str(item.get("name") or item.get("fio") or f"Клиент AlfaCRM #{item.get('id')}").strip()
     phone = _phone(item.get("phone") or item.get("phones"))
+    email = _email(item.get("email") or item.get("emails"))
     local_id = ((record.data or {}).get("_iflow") or {}).get("contact_id") if record else None
     contact = await session.get(Contact, local_id) if local_id else None
     if contact is not None and contact.organization_id != actor.organization_id:
@@ -325,7 +361,7 @@ async def _project_customer(
             last_name=None,
             phone=phone,
             whatsapp=phone,
-            email=item.get("email"),
+            email=email,
             custom_data={},
         )
         session.add(contact)
@@ -334,7 +370,7 @@ async def _project_customer(
         contact.first_name = name
         contact.phone = contact.phone or phone
         contact.whatsapp = contact.whatsapp or phone
-        contact.email = contact.email or item.get("email")
+        contact.email = contact.email or email
     custom = dict(contact.custom_data or {})
     alpha = dict(custom.get("alfacrm") or {})
     alpha[branch] = _id(item.get("id"))
@@ -356,7 +392,7 @@ async def _project_customer(
                 organization_id=actor.organization_id,
                 name=company_name,
                 phone=phone,
-                email=item.get("email"),
+                email=email,
                 website=None,
                 custom_data={
                     "alfacrm_branch_id": branch,
@@ -472,14 +508,38 @@ async def import_alfacrm(
             raise HTTPException(
                 status.HTTP_502_BAD_GATEWAY, f"Не удалось получить филиалы: {exc}"
             ) from None
-        selected = {str(value) for value in data.branch_ids}
+        if not branches:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "АльфаCRM не вернула ни одного доступного филиала. "
+                "У API-пользователя есть вход, но нет доступа к филиалам. "
+                "В АльфаCRM выдайте этому пользователю доступ хотя бы к одному филиалу "
+                "и право работы с v2api, затем повторите импорт.",
+            )
+        # Older browser bundles used Number("") for an empty input and sent
+        # [0]. A branch ID is positive in AlfaCRM, therefore discard that
+        # harmless legacy value server-side as well as in the current UI.
+        selected = {str(value) for value in data.branch_ids if value > 0}
         if selected:
+            available_ids = sorted(_id(item.get("id")) for item in branches)
             branches = [item for item in branches if _id(item.get("id")) in selected]
+            if not branches:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Ни один указанный ID филиала недоступен API-пользователю. "
+                    f"Запрошено: {', '.join(sorted(selected))}; "
+                    f"доступно в AlphaCRM: {', '.join(available_ids) or 'нет'}. "
+                    "Очистите поле ID филиалов для импорта всех доступных филиалов "
+                    "или проверьте права пользователя в АльфаCRM.",
+                )
         pipeline_pair = await _first_pipeline(session, actor.organization_id)
         counts["branch"] = len(branches)
         for branch_item in branches:
             branch = _id(branch_item.get("id"))
             await _record(session, actor.organization_id, "branch", branch, branch_item)
+            # A branch marker is useful even when a later AlphaCRM endpoint is
+            # unavailable. Persist it before starting the heavier sections.
+            await _commit_section(session, errors, f"филиал {branch}")
             collected: dict[str, list[dict[str, Any]]] = {}
 
             # A single request with these filters includes students, leads and
@@ -497,6 +557,7 @@ async def import_alfacrm(
             for item in customers:
                 record = await _record(session, actor.organization_id, "customer", branch, item)
                 await _project_customer(session, actor, branch, item, record, pipeline_pair)
+            await _commit_section(session, errors, f"филиал {branch}: клиенты")
 
             for entity, path in _COLLECTION_ENDPOINTS:
                 filters = {"removed": 1} if entity == "teacher" else None
@@ -505,6 +566,10 @@ async def import_alfacrm(
                 counts[entity] = counts.get(entity, 0) + len(items)
                 for item in items:
                     await _record(session, actor.organization_id, entity, branch, item)
+                # Each API collection is an independent checkpoint. A timeout
+                # in a large history collection must not roll back customers,
+                # payments, lessons or the preceding dictionaries.
+                await _commit_section(session, errors, f"филиал {branch}: {entity}")
 
             # AlfaCRM defaults lesson/index to one status. Read every status
             # explicitly across the complete supported date range.
@@ -529,6 +594,7 @@ async def import_alfacrm(
             counts["lesson"] = counts.get("lesson", 0) + len(lessons)
             for item in lessons:
                 await _record(session, actor.organization_id, "lesson", branch, item)
+            await _commit_section(session, errors, f"филиал {branch}: уроки")
 
             # Group membership has a mandatory group id.
             memberships: list[dict[str, Any]] = []
@@ -556,6 +622,7 @@ async def import_alfacrm(
             counts["cgi"] = counts.get("cgi", 0) + len(memberships)
             for item in memberships:
                 await _record(session, actor.organization_id, "cgi", branch, item)
+            await _commit_section(session, errors, f"филиал {branch}: состав групп")
 
             # Customer tariffs and bonus balances are card-scoped endpoints.
             tariffs: list[dict[str, Any]] = []
@@ -586,8 +653,9 @@ async def import_alfacrm(
                         bonus = await client._post(
                             f"{branch}/bonus/balance-bonus?customer_id={customer_id}", {}
                         )
-                    except RuntimeError as exc:
-                        errors.append(f"Филиал {branch}, bonus: {exc}")
+                    except (RuntimeError, HTTPException) as exc:
+                        message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+                        errors.append(f"Филиал {branch}, bonus: {message}")
                         bonuses_available = False
                     else:
                         await _record(
@@ -601,6 +669,7 @@ async def import_alfacrm(
                         counts["bonus"] = counts.get("bonus", 0) + 1
             collected["customer-tariff"] = tariffs
             counts["customer-tariff"] = counts.get("customer-tariff", 0) + len(tariffs)
+            await _commit_section(session, errors, f"филиал {branch}: тарифы и бонусы")
 
             test_results = await _collect(
                 client,
@@ -621,6 +690,7 @@ async def import_alfacrm(
             counts["test-result"] = counts.get("test-result", 0) + len(test_results)
             for item in test_results:
                 await _record(session, actor.organization_id, "test-result", branch, item)
+            await _commit_section(session, errors, f"филиал {branch}: результаты тестов")
 
             dictionaries = {
                 entity: {
@@ -633,7 +703,7 @@ async def import_alfacrm(
             }
             for item in collected.get("lesson", []):
                 await _project_lesson(session, actor, branch, item, dictionaries)
-            await session.flush()
+            await _commit_section(session, errors, f"филиал {branch}: календарь уроков")
     finally:
         await client.close()
 
