@@ -19,9 +19,9 @@ from app.core.config import settings
 from app.models import Message, SemanticFact
 from app.modules.ai_agent.provider import AIProviderUnavailable, structured_response
 from app.modules.engine.history import current_time_line, format_message_line
+from app.modules.engine.prospect import ProspectContext, direct_reply
 from app.modules.engine.schemas import TurnResult
 from app.modules.pipelines.stage_config import BUILTIN_TRIGGERS, SAFETY_TRIGGERS, StageConfig
-
 
 IDENTITY_TRIGGER = "event_sender_identity"
 _SUPPORT_PHRASES = (
@@ -118,6 +118,7 @@ def build_instructions(
     available_material: str | None = None,
     knowledge_context: str = "",
     sender_name: str = "",
+    sender_previously_introduced: bool = False,
 ) -> str:
     context_block = (
         f"\n\nWhat this business is and what it offers (authoritative -- this is "
@@ -150,16 +151,22 @@ def build_instructions(
         "be declarative and end without any question. If the client explicitly "
         "asks whether you are a bot or AI, disclose that you are a virtual assistant working "
         f"on behalf of {sender_name}. Do not pretend to be human."
-        if sender_name.strip()
-        else
-        "No approved personal sender name is available. Never invent one. When the client "
-        "asks who is writing, which company this is, or why they were contacted, identify "
-        "the explicit company or product from the business context and briefly explain the "
-        "outbound reason and one relevant benefit. Never answer as customer support, never "
-        "say 'how can I help', and do not turn the reply into a questionnaire or repeat the "
-        "discovery question from the first outreach. This identity reply must be declarative "
-        "and end without any question. If explicitly asked whether you are a "
-        "bot or AI, truthfully say that you are a virtual assistant. Do not pretend to be human."
+        if sender_name.strip() and not sender_previously_introduced
+        else (
+            "The approved sender name was already disclosed earlier in this conversation. Do not "
+            "introduce yourself or repeat the sender name again unless the client explicitly asks "
+            "for the sender's name. Answer the actual question directly."
+            if sender_name.strip()
+            else "No approved personal sender name is available. Never invent one. When the client "
+            "asks who is writing, which company this is, or why they were contacted, identify "
+            "the explicit company or product from the business context and briefly explain the "
+            "outbound reason and one relevant benefit. Never answer as customer support, never "
+            "say 'how can I help', and do not turn the reply into a questionnaire or repeat the "
+            "discovery question from the first outreach. This identity reply must be declarative "
+            "and end without any question. If explicitly asked whether you are a "
+            "bot or AI, truthfully say that you are a virtual assistant. Do not pretend "
+            "to be human."
+        )
     )
     return (
         "You are a sales conversation assistant replying to one inbound WhatsApp "
@@ -219,11 +226,18 @@ def _user_input(
     incoming_text: str,
     contact_name: str,
     timezone_name: str,
+    prospect: ProspectContext | None = None,
     manager_instruction: str = "",
 ) -> str:
+    prospect = prospect or ProspectContext()
     lines = [
         current_time_line(timezone_name),
-        f"Client preferred form of address (use it exactly, or do not use a name): {contact_name or '(none)'}",
+        "Client preferred form of address (use it exactly, or do not use a name): "
+        f"{contact_name or '(none)'}",
+        f"Prospect company name: {prospect.company_name or '(unknown)'}",
+        "Prospect business activity (authoritative CRM fact; use it when relevant, "
+        f"never call it OKED): {prospect.business_activity or '(unknown)'}",
+        f"Lead data source: {prospect.lead_source or '(unknown)'}",
         "Already known facts:",
     ]
     if known_facts:
@@ -259,6 +273,8 @@ async def generate_turn(
     contact_name: str,
     business_context: str,
     sender_name: str = "",
+    prospect: ProspectContext | None = None,
+    sender_previously_introduced: bool = False,
     timezone_name: str = "UTC",
     pending_question: str | None = None,
     available_material: str | None = None,
@@ -267,6 +283,10 @@ async def generate_turn(
 ) -> TurnResult | None:
     """Returns ``None`` when no AI provider is configured -- the caller falls back
     to silence rather than guessing at a reply."""
+    prospect = prospect or ProspectContext()
+    direct = direct_reply(incoming_text, prospect, sender_name=sender_name)
+    if direct is not None:
+        return TurnResult(trigger="neutral", reply=direct)
     triggers = allowed_triggers(config)
     try:
         raw: dict[str, Any] = await structured_response(
@@ -278,12 +298,14 @@ async def generate_turn(
                 available_material,
                 knowledge_context,
                 sender_name,
+                sender_previously_introduced,
             ),
             user_input=_user_input(
                 known_facts=known_facts,
                 history=history,
                 incoming_text=incoming_text,
                 contact_name=contact_name,
+                prospect=prospect,
                 timezone_name=timezone_name,
                 manager_instruction=manager_instruction,
             ),

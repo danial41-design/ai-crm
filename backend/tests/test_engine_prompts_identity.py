@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from app.models import Message
 from app.modules.engine import llm as llm_module
 from app.modules.engine import touch as touch_module
+from app.modules.engine.prospect import ProspectContext, direct_reply, sender_was_introduced
 from app.modules.pipelines.stage_config import StageConfig
 
 STAGE = StageConfig.model_validate({"goal": "Довести до встречи"})
@@ -180,3 +181,46 @@ def test_touch_user_input_carries_message_timestamps_and_current_time() -> None:
     assert "Current date/time" in user_input
     assert "2026-08-24 15:00" in user_input
     assert "Производство упаковки" in user_input
+
+
+def test_first_contact_requires_activity_when_the_card_has_one() -> None:
+    instructions = touch_module._instructions(
+        STAGE, 0, 3, is_first_contact=True, business_context="Продаём IFlowCRM"
+    )
+    assert "MUST mention it naturally" in instructions
+    assert "businesses like yours" in instructions
+
+
+def test_known_business_activity_is_answered_without_a_model() -> None:
+    reply = direct_reply(
+        "А какая у меня сфера деятельности?",
+        ProspectContext(
+            company_name='ТОО "ICEBERG GROUP"',
+            business_activity="Оптовая торговля лакокрасочной продукцией",
+            lead_source="csv_import",
+        ),
+        sender_name="Бакр",
+    )
+    assert reply == (
+        "У нас указано, что ваша компания занимается: "
+        "Оптовая торговля лакокрасочной продукцией."
+    )
+
+
+def test_sender_name_can_be_recalled_only_when_directly_requested() -> None:
+    reply = direct_reply("Как вас звали?", ProspectContext(), sender_name="Бакр")
+    assert reply == "Меня зовут Бакр."
+
+
+def test_phone_source_never_claims_open_sources_without_evidence() -> None:
+    reply = direct_reply(
+        "Номер мой где взяли?", ProspectContext(lead_source="csv_import")
+    )
+    assert reply is not None
+    assert "открыт" not in reply.casefold()
+    assert "не буду его придумывать" in reply
+
+
+def test_sender_introduction_is_read_from_outbound_history() -> None:
+    history = [Message(direction="OUT", body="Это Бакр, я представляю IFlowCRM.")]
+    assert sender_was_introduced(history, "Бакр")
