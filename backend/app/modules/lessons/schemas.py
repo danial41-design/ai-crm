@@ -15,6 +15,9 @@ class LessonCreate(BaseModel):
     subject_name: str | None = Field(default=None, max_length=240)
     room_name: str | None = Field(default=None, max_length=240)
     teacher_names: list[str] = Field(default_factory=list, max_length=50)
+    #: Native teacher ids. `teacher_names` remains the display copy an
+    #: import fills in; this is what survives a teacher being renamed.
+    teacher_ids: list[str] = Field(default_factory=list, max_length=50)
     group_names: list[str] = Field(default_factory=list, max_length=50)
     customer_names: list[str] = Field(default_factory=list, max_length=500)
     note: str | None = Field(default=None, max_length=4000)
@@ -38,6 +41,7 @@ class LessonUpdate(BaseModel):
     subject_name: str | None = Field(default=None, max_length=240)
     room_name: str | None = Field(default=None, max_length=240)
     teacher_names: list[str] | None = Field(default=None, max_length=50)
+    teacher_ids: list[str] | None = Field(default=None, max_length=50)
     group_names: list[str] | None = Field(default=None, max_length=50)
     customer_names: list[str] | None = Field(default=None, max_length=500)
     note: str | None = Field(default=None, max_length=4000)

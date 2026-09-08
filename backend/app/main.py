@@ -29,6 +29,7 @@ from app.modules.hitl.router import router as hitl_router
 from app.modules.integrations.router import router as integrations_router
 from app.modules.knowledge.router import router as knowledge_router
 from app.modules.lessons.router import router as lessons_router
+from app.modules.teachers.router import router as teachers_router
 from app.modules.leads.router import router as leads_router
 from app.modules.messages.router import router as messages_router
 from app.modules.messages.router import webhook_router as waha_webhook_router
@@ -146,6 +147,7 @@ for router in [
     waha_webhook_router,
     knowledge_router,
     lessons_router,
+    teachers_router,
     outreach_router,
     autopilot_drafts_router,
     autopilot_activity_router,

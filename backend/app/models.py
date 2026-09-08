@@ -1017,3 +1017,4 @@ class AutopilotDraft(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
 # ``from app.models import ...`` contract while avoiding one ever-growing file.
 from app.modules.integrations.models import ExternalImportRecord  # noqa: E402,F401
 from app.modules.lessons.models import Lesson  # noqa: E402,F401
+from app.modules.teachers.models import Teacher, TeacherContact  # noqa: E402,F401

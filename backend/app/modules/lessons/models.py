@@ -30,6 +30,10 @@ class Lesson(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
     subject_name: Mapped[str | None] = mapped_column(String(240))
     room_name: Mapped[str | None] = mapped_column(String(240))
     teacher_names: Mapped[list[str]] = mapped_column(JSON, default=list)
+    #: Native ``teachers.id`` values, as strings to match the other id lists here.
+    #: ``teacher_names`` stays the display copy an import fills in; this is the link
+    #: that survives a teacher being renamed, and is what the teacher card reads.
+    teacher_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     group_names: Mapped[list[str]] = mapped_column(JSON, default=list)
     customer_names: Mapped[list[str]] = mapped_column(JSON, default=list)
     teacher_external_ids: Mapped[list[str]] = mapped_column(JSON, default=list)

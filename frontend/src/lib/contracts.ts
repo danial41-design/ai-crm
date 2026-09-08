@@ -380,6 +380,70 @@ export type AlfaCRMImportResult = {
   imported_at: string;
 };
 
+/* --- Teachers -------------------------------------------------------------- */
+
+export type TeacherContactKind = "mobile" | "whatsapp" | "work" | "email" | "telegram";
+
+export type TeacherContact = {
+  id?: string;
+  kind: TeacherContactKind;
+  value: string;
+  note: string | null;
+};
+
+export type TeacherStatus = "ACTIVE" | "INACTIVE" | "ARCHIVED";
+
+export type Teacher = {
+  id: string;
+  full_name: string;
+  birth_date: string | null;
+  gender: string | null;
+  /** What the teacher is qualified to teach — AlfaCRM's `teacher-to-skill`. */
+  qualification: string | null;
+  /** AlfaCRM's `avatar_url`. A hosted URL; this product stores no files. */
+  avatar_url: string | null;
+  /** AlfaCRM's `e_date` — when the teacher joined. */
+  hired_at: string | null;
+  note: string | null;
+  responsible_membership_id: string | null;
+  status: TeacherStatus;
+  /** Hex, used to tell one teacher's lessons from another's in a schedule. */
+  color: string | null;
+  branch_ids: string[];
+  external_source: string | null;
+  external_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  contacts: TeacherContact[];
+};
+
+/** `GET /teachers/{id}` — the list row plus what only the card needs. */
+export type TeacherDetail = Teacher & { upcoming_lessons: TeacherLesson[] };
+
+export type TeacherLesson = {
+  id: string;
+  name: string;
+  lesson_date: string;
+  time_from: string;
+  time_to: string;
+  status: string;
+  subject_name: string | null;
+  room_name: string | null;
+  group_names: string[];
+  customer_names: string[];
+};
+
+/** `GET /teachers` — one page, and the total the pager needs. */
+export type TeacherPage = {
+  items: Teacher[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+
+/** `GET /teachers/branches`. Empty until the organization imports its branches. */
+export type Branch = { id: string; name: string; provider: string };
+
 export type EducationRecord = {
   id: string;
   external_id: string;
