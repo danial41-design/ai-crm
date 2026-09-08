@@ -41,6 +41,7 @@ from app.modules.engine.guardrails import (
     sanitize_ai_reply,
 )
 from app.modules.engine.history import current_time_line, format_message_line, recent_history
+from app.modules.engine.prospect import primary_business_activity
 from app.modules.integrations.service import require_waha
 from app.modules.integrations.waha import (
     WahaConfig,
@@ -163,9 +164,11 @@ def _instructions(
         "introduction with the approved sender name when one is supplied and the explicit "
         "company or product name from the business context; (3) one concrete benefit tied "
         "to this prospect's activity; (4) one simple question about how they currently find "
-        "or handle new clients. If a clear prospect activity is supplied in the input, "
-        "personalize the message to it in natural business language. If it is vague or "
-        "conflicts with the company name, omit it instead of guessing. Never write the database term "
+        "or handle new clients. When a clear prospect activity is supplied in the input, "
+        "you MUST mention it naturally in the first message; generic wording such as "
+        "'businesses like yours' is not allowed. If it is vague or conflicts with the "
+        "company name, omit it instead of guessing. Never write the "
+        "database term "
         "'ОКЭД', never mention the legal address or foundation date, and do not make claims "
         "about the prospect that the input does not establish. Avoid vague questions such as "
         "'Как вы относитесь к автоматизации?' and generic claims such as 'многие компании'."
@@ -210,12 +213,8 @@ def _normalize_first_outreach(reply: str, business_context: str) -> str:
 
 
 def _primary_business_activity(notes: str | None) -> str:
-    """Read only the imported activity; do not leak unrelated lead notes to the model."""
-    for line in (notes or "").splitlines():
-        label, separator, value = line.partition(":")
-        if separator and label.strip().casefold() in {"основной окэд", "окэд"}:
-            return value.strip()[:500]
-    return ""
+    """Compatibility wrapper for the shared authoritative CRM profile reader."""
+    return primary_business_activity(notes)
 
 
 def _user_input(
@@ -230,7 +229,8 @@ def _user_input(
 ) -> str:
     lines = [
         current_time_line(timezone_name),
-        f"Client preferred form of address (use it exactly, or do not use a name): {contact_name or '(none)'}",
+        "Client preferred form of address (use it exactly, or do not use a name): "
+        f"{contact_name or '(none)'}",
         f"Prospect company name: {lead_title or '(unknown)'}",
         (
             "Prospect business activity (use it for natural industry personalization; "
@@ -393,7 +393,9 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         return TouchOutcome("skipped", "autopilot disabled for organization")
     state = await touch_schedule.ensure_state(session, lead, stage)
     owner_requested_now = state.schedule_source == "MANUAL_NOW"
-    if not owner_requested_now and not in_active_hours(org_settings.active_hours, organization.timezone):
+    if not owner_requested_now and not in_active_hours(
+        org_settings.active_hours, organization.timezone
+    ):
         if state.touch_status in {touch_schedule.PLANNED, touch_schedule.RETRY}:
             state.next_attempt_at = max(utcnow(), as_utc(state.next_attempt_at or utcnow()))
             await touch_schedule.apply_working_hours(session, state)

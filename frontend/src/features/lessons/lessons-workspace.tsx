@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Loader2, MapPin, Plus, Trash2, Users } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, List, Loader2, Pencil, Plus, Trash2, Users, UsersRound } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Panel } from "@/components/ui/panel";
 import { api } from "@/lib/api";
@@ -8,135 +8,56 @@ import type { Lesson } from "@/lib/contracts";
 
 const FIELD = "w-full rounded-xl border border-line bg-subtle px-3 py-2.5 text-[13px] text-fg outline-none focus:border-line-strong";
 const STATUS: Record<string, string> = { PLANNED: "Запланирован", DONE: "Проведён", CANCELED: "Отменён" };
+type View = "day" | "week" | "month";
+const iso = (v: Date) => `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}`;
+const addDays = (v: Date, n: number) => { const d = new Date(v); d.setDate(d.getDate() + n); return d; };
+const monday = (v: Date) => addDays(v, -((v.getDay() + 6) % 7));
+const names = (v: string[] | null | undefined) => (v ?? []).join(", ");
+const fmt = (v: string, options: Intl.DateTimeFormatOptions) => new Date(`${v}T12:00:00`).toLocaleDateString("ru-RU", options);
 
-function iso(day: Date) {
-  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+function limits(anchor: Date, view: View): [Date, Date] {
+  if (view === "day") return [anchor, anchor];
+  if (view === "week") { const start = monday(anchor); return [start, addDays(start, 6)]; }
+  const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1); const start = monday(first); return [start, addDays(start, 41)];
 }
-function monday(value: Date) {
-  const day = new Date(value);
-  day.setHours(0, 0, 0, 0);
-  day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
-  return day;
-}
-function plusDays(value: Date, amount: number) {
-  const day = new Date(value);
-  day.setDate(day.getDate() + amount);
-  return day;
+function label(start: Date, end: Date, view: View) {
+  if (view === "day") return start.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  if (view === "month") return start.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+  return `${start.toLocaleDateString("ru-RU", { day: "numeric", month: "short" })} — ${end.toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" })}`;
 }
 
 export function LessonsWorkspace() {
-  const [week, setWeek] = useState(() => monday(new Date()));
-  const [lessons, setLessons] = useState<Lesson[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [creating, setCreating] = useState(false);
-  const days = useMemo(() => Array.from({ length: 7 }, (_, index) => plusDays(week, index)), [week]);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setLessons(await api<Lesson[]>(`/lessons?date_from=${iso(week)}&date_to=${iso(plusDays(week, 6))}`));
-      setError("");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось загрузить расписание.");
-    } finally {
-      setLoading(false);
-    }
-  }, [week]);
-
-  useEffect(() => {
-    void (async () => {
-      await load();
-    })();
-  }, [load]);
-
-  async function remove(item: Lesson) {
-    if (!confirm(`Удалить урок «${item.name}»?`)) return;
-    await api(`/lessons/${item.id}`, { method: "DELETE" });
-    await load();
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <button onClick={() => setWeek(plusDays(week, -7))} className="grid h-9 w-9 place-items-center rounded-xl border border-line hover:bg-selected"><ChevronLeft size={17} /></button>
-          <button onClick={() => setWeek(monday(new Date()))} className="h-9 rounded-xl border border-line px-4 text-[12px] font-semibold hover:bg-selected">Сегодня</button>
-          <button onClick={() => setWeek(plusDays(week, 7))} className="grid h-9 w-9 place-items-center rounded-xl border border-line hover:bg-selected"><ChevronRight size={17} /></button>
-          <span className="ml-2 text-[13px] font-semibold text-heading">{week.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} — {plusDays(week, 6).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}</span>
-        </div>
-        <button onClick={() => setCreating(true)} className="inline-flex h-10 items-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-bold text-white"><Plus size={17} />Добавить урок</button>
-      </div>
-
-      {error && <p className="rounded-xl border border-danger-border bg-danger-soft p-3 text-[13px] text-danger">{error}</p>}
-      {loading ? (
-        <Panel className="flex min-h-60 items-center justify-center gap-2 text-muted"><Loader2 className="animate-spin" size={18} />Загружаем расписание…</Panel>
-      ) : (
-        <div className="grid gap-3 xl:grid-cols-7">
-          {days.map((day) => {
-            const current = lessons.filter((item) => item.lesson_date === iso(day));
-            const today = iso(day) === iso(new Date());
-            return (
-              <Panel key={iso(day)} className={`min-h-52 overflow-hidden ${today ? "border-accent-border" : ""}`}>
-                <div className="border-b border-line px-3 py-2.5">
-                  <p className="text-[11px] font-semibold uppercase text-muted">{day.toLocaleDateString("ru-RU", { weekday: "short" })}</p>
-                  <p className={`text-[18px] font-bold ${today ? "text-accent" : "text-heading"}`}>{day.getDate()}</p>
-                </div>
-                <div className="space-y-2 p-2">
-                  {current.length === 0 && <p className="px-1 py-5 text-center text-[11px] text-faint">Нет уроков</p>}
-                  {current.map((item) => (
-                    <div key={item.id} className="group rounded-xl border border-line bg-subtle p-2.5">
-                      <div className="flex items-start justify-between gap-1">
-                        <b className="text-[12px] leading-snug text-heading">{item.name}</b>
-                        <button onClick={() => void remove(item)} className="text-faint opacity-0 hover:text-danger group-hover:opacity-100" aria-label="Удалить"><Trash2 size={13} /></button>
-                      </div>
-                      <p className="mt-1 flex items-center gap-1 text-[11px] text-muted"><Clock3 size={11} />{item.time_from}–{item.time_to}</p>
-                      {item.teacher_names.length > 0 && <p className="mt-1 truncate text-[11px] text-muted">{item.teacher_names.join(", ")}</p>}
-                      {item.group_names.length > 0 && <p className="mt-1 flex items-center gap-1 truncate text-[11px] text-muted"><Users size={11} />{item.group_names.join(", ")}</p>}
-                      {item.room_name && <p className="mt-1 flex items-center gap-1 truncate text-[11px] text-muted"><MapPin size={11} />{item.room_name}</p>}
-                      <span className="mt-2 inline-flex rounded-full border border-line px-2 py-0.5 text-[10px] text-muted">{STATUS[item.status] ?? item.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </Panel>
-            );
-          })}
-        </div>
-      )}
-      {creating && <LessonModal initialDate={iso(new Date())} onClose={() => setCreating(false)} onCreated={async () => { setCreating(false); setWeek(monday(new Date())); await load(); }} />}
-    </div>
-  );
+  const [anchor, setAnchor] = useState(() => new Date()); const [view, setView] = useState<View>("week"); const [tab, setTab] = useState<"calendar" | "list">("calendar");
+  const [items, setItems] = useState<Lesson[]>([]); const [status, setStatus] = useState("ALL"); const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [edit, setEdit] = useState<Lesson | "new" | null>(null);
+  const [start, end] = useMemo(() => limits(anchor, view), [anchor, view]);
+  const days = useMemo(() => Array.from({ length: Math.round((end.getTime() - start.getTime()) / 86400000) + 1 }, (_, i) => addDays(start, i)), [end, start]);
+  const load = useCallback(async () => { setLoading(true); try { setItems(await api<Lesson[]>(`/lessons?date_from=${iso(start)}&date_to=${iso(end)}`)); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить уроки."); } finally { setLoading(false); } }, [end, start]);
+  useEffect(() => { void load(); }, [load]);
+  const shown = useMemo(() => items.filter((item) => (status === "ALL" || item.status === status) && (!query || [item.name, item.topic, item.subject_name, item.room_name, names(item.teacher_names), names(item.group_names), names(item.customer_names)].join(" ").toLowerCase().includes(query.toLowerCase()))), [items, query, status]);
+  const move = (n: number) => setAnchor(addDays(anchor, n * (view === "month" ? 30 : view === "week" ? 7 : 1)));
+  async function remove(item: Lesson) { if (confirm(`Удалить урок «${item.name}»?`)) { await api(`/lessons/${item.id}`, { method: "DELETE" }); await load(); } }
+  return <div className="space-y-4">
+    <Panel className="overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-3 md:p-4"><div className="flex rounded-xl bg-subtle p-1"><button onClick={() => setTab("calendar")} className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-[12px] font-semibold ${tab === "calendar" ? "bg-panel text-heading shadow-sm" : "text-muted"}`}><CalendarDays size={15} />Календарь</button><button onClick={() => setTab("list")} className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-[12px] font-semibold ${tab === "list" ? "bg-panel text-heading shadow-sm" : "text-muted"}`}><List size={15} />Список</button></div><button onClick={() => setEdit("new")} className="inline-flex h-10 items-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-bold text-white"><Plus size={17} />Добавить урок</button></div>
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3 md:p-4"><div className="flex items-center gap-2"><button onClick={() => move(-1)} className="grid h-9 w-9 place-items-center rounded-xl border border-line hover:bg-selected"><ChevronLeft size={17} /></button><button onClick={() => setAnchor(new Date())} className="h-9 rounded-xl border border-line px-3 text-[12px] font-semibold hover:bg-selected">Сегодня</button><button onClick={() => move(1)} className="grid h-9 w-9 place-items-center rounded-xl border border-line hover:bg-selected"><ChevronRight size={17} /></button><b className="ml-1 capitalize text-[14px] text-heading">{label(start, end, view)}</b></div><div className="flex flex-wrap gap-2"><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск урока, группы, педагога…" className="h-9 w-60 rounded-xl border border-line bg-subtle px-3 text-[12px]" /><select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 rounded-xl border border-line bg-subtle px-3 text-[12px]"><option value="ALL">Все статусы</option><option value="PLANNED">Запланированные</option><option value="DONE">Проведённые</option><option value="CANCELED">Отменённые</option></select>{tab === "calendar" && <div className="flex rounded-xl border border-line p-0.5">{(["day", "week", "month"] as View[]).map((v) => <button key={v} onClick={() => setView(v)} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${view === v ? "bg-selected text-heading" : "text-muted"}`}>{({ day: "День", week: "Неделя", month: "Месяц" })[v]}</button>)}</div>}</div></div></Panel>
+    {error && <p className="rounded-xl border border-danger-border bg-danger-soft p-3 text-danger">{error}</p>}{loading ? <Panel className="flex min-h-72 items-center justify-center gap-2 text-muted"><Loader2 className="animate-spin" size={18} />Загружаем расписание…</Panel> : tab === "list" ? <LessonList items={shown} onEdit={setEdit} onDelete={remove} /> : <Schedule view={view} days={days} items={shown} anchor={anchor} onEdit={setEdit} />}
+    {edit && <Editor item={edit === "new" ? null : edit} date={iso(anchor)} onClose={() => setEdit(null)} onSaved={async () => { setEdit(null); await load(); }} />}
+  </div>;
 }
 
-function LessonModal({ initialDate, onClose, onCreated }: { initialDate: string; onClose: () => void; onCreated: () => Promise<void> }) {
-  const [form, setForm] = useState({ name: "", lesson_date: initialDate, time_from: "09:00", time_to: "10:00", subject_name: "", teacher_names: "", group_names: "", room_name: "", note: "" });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function save() {
-    setBusy(true); setError("");
-    try {
-      await api("/lessons", { method: "POST", body: JSON.stringify({ ...form, teacher_names: form.teacher_names.split(",").map(v => v.trim()).filter(Boolean), group_names: form.group_names.split(",").map(v => v.trim()).filter(Boolean), customer_names: [], topic: null, status: "PLANNED" }) });
-      await onCreated();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Не удалось создать урок."); }
-    finally { setBusy(false); }
-  }
-  return (
-    <div className="fixed inset-0 z-[80] grid place-items-center bg-black/60 p-4 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <Panel className="w-full max-w-xl p-5">
-        <div className="mb-4 flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-accent-soft text-accent"><CalendarDays size={20} /></span><div><h2 className="font-bold text-heading">Новый урок</h2><p className="text-[12px] text-muted">Добавьте занятие в общее расписание</p></div></div>
-        {error && <p className="mb-3 rounded-xl bg-danger-soft p-3 text-[12px] text-danger">{error}</p>}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="sm:col-span-2 text-[12px] text-muted">Название<input className={`${FIELD} mt-1`} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></label>
-          <label className="text-[12px] text-muted">Дата<input type="date" className={`${FIELD} mt-1`} value={form.lesson_date} onChange={e => setForm({ ...form, lesson_date: e.target.value })} /></label>
-          <div className="grid grid-cols-2 gap-2"><label className="text-[12px] text-muted">С<input type="time" className={`${FIELD} mt-1`} value={form.time_from} onChange={e => setForm({ ...form, time_from: e.target.value })} /></label><label className="text-[12px] text-muted">До<input type="time" className={`${FIELD} mt-1`} value={form.time_to} onChange={e => setForm({ ...form, time_to: e.target.value })} /></label></div>
-          <label className="text-[12px] text-muted">Предмет<input className={`${FIELD} mt-1`} value={form.subject_name} onChange={e => setForm({ ...form, subject_name: e.target.value })} /></label>
-          <label className="text-[12px] text-muted">Аудитория<input className={`${FIELD} mt-1`} value={form.room_name} onChange={e => setForm({ ...form, room_name: e.target.value })} /></label>
-          <label className="text-[12px] text-muted">Педагоги через запятую<input className={`${FIELD} mt-1`} value={form.teacher_names} onChange={e => setForm({ ...form, teacher_names: e.target.value })} /></label>
-          <label className="text-[12px] text-muted">Группы через запятую<input className={`${FIELD} mt-1`} value={form.group_names} onChange={e => setForm({ ...form, group_names: e.target.value })} /></label>
-          <label className="sm:col-span-2 text-[12px] text-muted">Комментарий<textarea className={`${FIELD} mt-1 min-h-20`} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} /></label>
-        </div>
-        <div className="mt-5 flex justify-end gap-2"><button onClick={onClose} className="rounded-xl border border-line px-4 py-2 text-[13px] font-semibold">Отмена</button><button disabled={busy || !form.name} onClick={() => void save()} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-[13px] font-bold text-white disabled:opacity-50">{busy && <Loader2 size={14} className="animate-spin" />}Создать</button></div>
-      </Panel>
-    </div>
-  );
+function LessonList({ items, onEdit, onDelete }: { items: Lesson[]; onEdit: (i: Lesson) => void; onDelete: (i: Lesson) => Promise<void> }) { return <Panel className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[960px] text-left text-[12px]"><thead className="border-b border-line bg-subtle text-muted"><tr><th className="px-4 py-3">Дата и время</th><th className="px-4 py-3">Участники</th><th className="px-4 py-3">Педагоги</th><th className="px-4 py-3">Предмет / тема</th><th className="px-4 py-3">Аудитория</th><th className="px-4 py-3">Статус</th><th /></tr></thead><tbody>{items.map((i) => <tr key={i.id} className="border-b border-line hover:bg-subtle"><td className="px-4 py-3 whitespace-nowrap"><b>{fmt(i.lesson_date, { day: "2-digit", month: "2-digit", year: "numeric" })}</b><span className="mt-1 block text-muted">{i.time_from}–{i.time_to}</span></td><td className="max-w-48 px-4 py-3">{names(i.group_names) || names(i.customer_names) || "—"}</td><td className="max-w-48 px-4 py-3">{names(i.teacher_names) || "—"}</td><td className="px-4 py-3"><b>{i.subject_name || i.name}</b>{i.topic && <span className="mt-1 block text-muted">{i.topic}</span>}</td><td className="px-4 py-3">{i.room_name || "—"}</td><td className="px-4 py-3"><span className="rounded-full border border-line px-2 py-1 text-[10px]">{STATUS[i.status] ?? i.status}</span></td><td className="px-4 py-3"><button onClick={() => onEdit(i)} className="p-2 text-muted hover:text-heading"><Pencil size={15} /></button><button onClick={() => void onDelete(i)} className="p-2 text-muted hover:text-danger"><Trash2 size={15} /></button></td></tr>)}</tbody></table></div>{items.length === 0 && <p className="p-12 text-center text-muted">Уроков по выбранным условиям нет.</p>}</Panel>; }
+
+function Schedule({ view, days, items, anchor, onEdit }: { view: View; days: Date[]; items: Lesson[]; anchor: Date; onEdit: (i: Lesson) => void }) {
+  if (view === "month") return <div className="grid grid-cols-7 overflow-hidden rounded-2xl border border-line bg-panel">{["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((d) => <b key={d} className="border-b border-r border-line bg-subtle p-2 text-center text-[11px] text-muted">{d}</b>)}{days.map((d) => <div key={iso(d)} className={`min-h-32 border-b border-r border-line p-2 ${d.getMonth() !== anchor.getMonth() ? "bg-subtle/40" : ""}`}><b className="text-[12px]">{d.getDate()}</b>{items.filter((i) => i.lesson_date === iso(d)).slice(0, 3).map((i) => <button key={i.id} onClick={() => onEdit(i)} className="mt-1 block w-full truncate rounded bg-accent-soft px-1.5 py-1 text-left text-[10px] text-accent">{i.time_from} {i.subject_name || i.name}</button>)}</div>)}</div>;
+  const columns = view === "day" ? [anchor] : days;
+  return <Panel className="overflow-x-auto"><div className="min-w-[900px]"><div className="grid border-b border-line" style={{ gridTemplateColumns: `64px repeat(${columns.length}, minmax(130px, 1fr))` }}><div />{columns.map((d) => <div key={iso(d)} className="border-l border-line p-3 text-center"><b className="block text-[12px] capitalize">{d.toLocaleDateString("ru-RU", { weekday: "short" })}</b><span className="text-xl font-bold">{d.getDate()}</span></div>)}</div><div className="relative grid" style={{ gridTemplateColumns: `64px repeat(${columns.length}, minmax(130px, 1fr))` }}>{Array.from({ length: 13 }, (_, h) => <div key={h} className="contents"><div className="h-16 border-b border-line p-2 text-right text-[11px] text-muted">{String(h + 8).padStart(2, "0")}:00</div>{columns.map((d) => <div key={`${iso(d)}${h}`} className="h-16 border-b border-l border-line" />)}</div>)}{columns.flatMap((d, col) => items.filter((i) => i.lesson_date === iso(d)).map((i) => <Block key={i.id} item={i} col={col} total={columns.length} onClick={() => onEdit(i)} />))}</div></div></Panel>;
+}
+function Block({ item, col, total, onClick }: { item: Lesson; col: number; total: number; onClick: () => void }) { const [h, m] = item.time_from.split(":").map(Number); const [eh, em] = item.time_to.split(":").map(Number); const top = (h - 8) * 64 + m / 60 * 64; const height = Math.max(30, ((eh * 60 + em - h * 60 - m) / 60) * 64); return <button onClick={onClick} className="absolute z-10 overflow-hidden rounded-r-lg border-l-4 border-accent bg-accent-soft px-2 py-1 text-left text-[10px] text-accent" style={{ left: `calc(64px + ${col} * (100% - 64px) / ${total} + 3px)`, width: `calc((100% - 64px) / ${total} - 6px)`, top, height }}><b className="block truncate">{item.time_from}–{item.time_to} · {item.subject_name || item.name}</b><span className="block truncate">{names(item.group_names) || names(item.customer_names) || names(item.teacher_names)}</span></button>; }
+
+function Editor({ item, date, onClose, onSaved }: { item: Lesson | null; date: string; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [mode, setMode] = useState<"group" | "individual">(item?.group_names.length ? "group" : "individual"); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
+  const [f, setF] = useState({ name: item?.name ?? "", lesson_date: item?.lesson_date ?? date, time_from: item?.time_from ?? "09:00", time_to: item?.time_to ?? "10:00", subject_name: item?.subject_name ?? "", topic: item?.topic ?? "", room_name: item?.room_name ?? "", teacher_names: names(item?.teacher_names), group_names: names(item?.group_names), customer_names: names(item?.customer_names), note: item?.note ?? "", status: item?.status ?? "PLANNED" });
+  const set = (k: keyof typeof f, v: string) => setF((x) => ({ ...x, [k]: v })); const array = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
+  async function save() { setBusy(true); setError(""); try { await api(item ? `/lessons/${item.id}` : "/lessons", { method: item ? "PATCH" : "POST", body: JSON.stringify({ ...f, teacher_names: array(f.teacher_names), group_names: mode === "group" ? array(f.group_names) : [], customer_names: mode === "individual" ? array(f.customer_names) : [] }) }); await onSaved(); } catch (e) { setError(e instanceof Error ? e.message : "Не удалось сохранить урок."); } finally { setBusy(false); } }
+  return <div className="fixed inset-0 z-[80] grid place-items-center bg-black/60 p-4 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}><Panel className="max-h-[calc(100dvh-32px)] w-full max-w-3xl overflow-y-auto p-5"><div className="mb-4"><h2 className="text-lg font-bold text-heading">{item ? "Изменить урок" : "Запланировать урок"}</h2><p className="text-[12px] text-muted">Дата, время, аудитория, участники, педагог и тема.</p></div>{error && <p className="mb-3 rounded-xl bg-danger-soft p-3 text-danger">{error}</p>}<div className="mb-4 flex rounded-xl bg-subtle p-1"><button onClick={() => setMode("group")} className={`flex-1 rounded-lg p-2 text-[12px] font-semibold ${mode === "group" ? "bg-panel shadow-sm" : "text-muted"}`}><UsersRound className="mr-1 inline" size={14} />Групповой</button><button onClick={() => setMode("individual")} className={`flex-1 rounded-lg p-2 text-[12px] font-semibold ${mode === "individual" ? "bg-panel shadow-sm" : "text-muted"}`}><Users className="mr-1 inline" size={14} />Индивидуальный</button></div><div className="grid gap-3 sm:grid-cols-2"><label className="sm:col-span-2 text-[12px] text-muted">Название<input className={`${FIELD} mt-1`} value={f.name} onChange={(e) => set("name", e.target.value)} /></label><label className="text-[12px] text-muted">Дата<input type="date" className={`${FIELD} mt-1`} value={f.lesson_date} onChange={(e) => set("lesson_date", e.target.value)} /></label><label className="text-[12px] text-muted">Статус<select className={`${FIELD} mt-1`} value={f.status} onChange={(e) => set("status", e.target.value)}>{Object.entries(STATUS).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label><label className="text-[12px] text-muted">Начало<input type="time" className={`${FIELD} mt-1`} value={f.time_from} onChange={(e) => set("time_from", e.target.value)} /></label><label className="text-[12px] text-muted">Окончание<input type="time" className={`${FIELD} mt-1`} value={f.time_to} onChange={(e) => set("time_to", e.target.value)} /></label><label className="text-[12px] text-muted">Предмет<input className={`${FIELD} mt-1`} value={f.subject_name} onChange={(e) => set("subject_name", e.target.value)} /></label><label className="text-[12px] text-muted">Аудитория<input className={`${FIELD} mt-1`} value={f.room_name} onChange={(e) => set("room_name", e.target.value)} /></label><label className="sm:col-span-2 text-[12px] text-muted">{mode === "group" ? "Группа или группы через запятую" : "Клиент или лид через запятую"}<input className={`${FIELD} mt-1`} value={mode === "group" ? f.group_names : f.customer_names} onChange={(e) => set(mode === "group" ? "group_names" : "customer_names", e.target.value)} /></label><label className="sm:col-span-2 text-[12px] text-muted">Педагоги через запятую<input className={`${FIELD} mt-1`} value={f.teacher_names} onChange={(e) => set("teacher_names", e.target.value)} /></label><label className="sm:col-span-2 text-[12px] text-muted">Тема<input className={`${FIELD} mt-1`} value={f.topic} onChange={(e) => set("topic", e.target.value)} /></label><label className="sm:col-span-2 text-[12px] text-muted">Комментарий<textarea className={`${FIELD} mt-1 min-h-20`} value={f.note} onChange={(e) => set("note", e.target.value)} /></label></div><div className="mt-5 flex justify-end gap-2"><button onClick={onClose} className="rounded-xl border border-line px-4 py-2">Отмена</button><button disabled={busy || !f.name} onClick={() => void save()} className="rounded-xl bg-accent px-4 py-2 font-bold text-white disabled:opacity-50">{busy ? "Сохранение…" : item ? "Сохранить" : "Запланировать"}</button></div></Panel></div>;
 }

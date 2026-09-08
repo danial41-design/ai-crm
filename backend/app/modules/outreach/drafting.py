@@ -18,9 +18,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext
 from app.models import Contact, Lead, LeadAutopilotState, Message, Organization, PipelineStage
-from app.modules.engine import facts, llm as llm_module, touch as touch_module
+from app.modules.engine import facts
+from app.modules.engine import llm as llm_module
+from app.modules.engine import touch as touch_module
 from app.modules.engine.guardrails import preferred_addressee
 from app.modules.engine.history import recent_history
+from app.modules.engine.prospect import (
+    ProspectContext,
+    primary_business_activity,
+    sender_was_introduced,
+)
 from app.modules.engine.turn import resolve_turn_reply
 from app.modules.knowledge import retrieval
 from app.modules.knowledge.schemas import DraftAttachment, DraftOut, DraftRequest, DraftUsage
@@ -30,9 +37,7 @@ from app.modules.outreach.conversation import AWAITING, NEW, REPLY
 from app.modules.pipelines.stage_config import read_stage_config
 
 
-async def build_draft(
-    session: AsyncSession, actor: ActorContext, data: DraftRequest
-) -> DraftOut:
+async def build_draft(session: AsyncSession, actor: ActorContext, data: DraftRequest) -> DraftOut:
     """Preview the same decision and wording path used by the live autopilot."""
     actor.require("ai.use")
     actor.require("messages.read")
@@ -49,17 +54,11 @@ async def build_draft(
     if stage is None or stage.organization_id != actor.organization_id:
         raise HTTPException(status.HTTP_409_CONFLICT, "Этап клиента не найден")
     organization = (
-        await session.execute(
-            select(Organization).where(Organization.id == actor.organization_id)
-        )
+        await session.execute(select(Organization).where(Organization.id == actor.organization_id))
     ).scalar_one()
     history = await recent_history(session, actor.organization_id, contact.id)
     conversation_state = (
-        NEW
-        if not history
-        else REPLY
-        if history[-1].direction == "IN"
-        else AWAITING
+        NEW if not history else REPLY if history[-1].direction == "IN" else AWAITING
     )
     config = read_stage_config(stage.settings)
     org_settings = read_autopilot_settings(organization.settings)
@@ -250,6 +249,12 @@ async def _preview_reactive_turn(
         contact_name=preferred_addressee(contact),
         business_context=org_settings.business_context,
         sender_name=org_settings.sender_name,
+        prospect=ProspectContext(
+            company_name=lead.title,
+            business_activity=primary_business_activity(lead.notes),
+            lead_source=lead.source or "",
+        ),
+        sender_previously_introduced=sender_was_introduced(history, org_settings.sender_name),
         timezone_name=organization.timezone,
         pending_question=None,
         available_material=material.title if material else None,
@@ -269,6 +274,15 @@ async def _preview_reactive_turn(
         config,
         result,
         material_title=material.title if material else None,
+        forced_reply=llm_module.direct_reply(
+            incoming.body,
+            ProspectContext(
+                company_name=lead.title,
+                business_activity=primary_business_activity(lead.notes),
+                lead_source=lead.source or "",
+            ),
+            sender_name=org_settings.sender_name,
+        ),
     )
     trigger = resolved.trigger
     stop_conversation = resolved.stop_conversation
@@ -276,9 +290,7 @@ async def _preview_reactive_turn(
     attach_material = resolved.attach_material
 
     attachments = (
-        [_attachment(material)]
-        if material is not None and attach_material and message
-        else []
+        [_attachment(material)] if material is not None and attach_material and message else []
     )
     instructions = llm_module.build_instructions(
         config,
@@ -288,12 +300,18 @@ async def _preview_reactive_turn(
         material.title if material else None,
         knowledge_context,
         org_settings.sender_name,
+        sender_was_introduced(history, org_settings.sender_name),
     )
     user_input = llm_module._user_input(
         known_facts=known,
         history=history,
         incoming_text=incoming.body,
         contact_name=preferred_addressee(contact),
+        prospect=ProspectContext(
+            company_name=lead.title,
+            business_activity=primary_business_activity(lead.notes),
+            lead_source=lead.source or "",
+        ),
         timezone_name=organization.timezone,
         manager_instruction=data.instruction or "",
     )

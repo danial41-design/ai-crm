@@ -378,7 +378,12 @@ function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) 
           hostname,
           email,
           api_key: apiKey,
-          branch_ids: branches.split(",").map((value) => Number(value.trim())).filter(Number.isInteger),
+          branch_ids: branches
+            .split(",")
+            .map((value) => value.trim())
+            .filter(Boolean)
+            .map(Number)
+            .filter(Number.isInteger),
         }),
       });
       setResult(imported);

@@ -28,6 +28,12 @@ from app.modules.engine import schedule as touch_schedule
 from app.modules.engine.guardrails import preferred_addressee
 from app.modules.engine.history import recent_history
 from app.modules.engine.llm import allowed_triggers, build_instructions, generate_turn
+from app.modules.engine.prospect import (
+    ProspectContext,
+    direct_reply,
+    primary_business_activity,
+    sender_was_introduced,
+)
 from app.modules.engine.schemas import TurnResult
 from app.modules.engine.templates import render_template
 from app.modules.integrations.service import require_waha
@@ -120,6 +126,7 @@ async def resolve_turn_reply(
     llm_result: TurnResult,
     *,
     material_title: str | None = None,
+    forced_reply: str | None = None,
 ) -> ResolvedTurnReply:
     """Resolve a classified model result through the stage's real scenario rules.
 
@@ -136,12 +143,14 @@ async def resolve_turn_reply(
     if rule is not None and rule.event_description:
         conditions.append(f"Событие клиента: {rule.event_description}")
 
-    reply_text: str | None = None
+    reply_text: str | None = forced_reply
     attach_material = False
     if stop_conversation:
         conditions.append("Сработал защитный триггер — диалог остановлен, ИИ поставлен на паузу")
         if rule is not None and rule.action.value == "reply_stop":
             reply_text = (rule.instruction or llm_result.reply or "").strip() or None
+    elif forced_reply is not None:
+        conditions.append("Ответ сформирован из подтверждённых данных карточки, без ИИ")
     elif rule is not None and rule.action.value == "silent":
         conditions.append(f"Правило сценария для «{trigger}»: промолчать")
     elif rule is not None and rule.action.value == "send_template":
@@ -241,6 +250,13 @@ async def run_turn(
     await session.commit()
     known = await facts.load(session, organization_id, contact_id=lead.contact_id, lead_id=lead.id)
     history = await recent_history(session, organization_id, contact.id, exclude=source_message_id)
+    prospect = ProspectContext(
+        company_name=lead.title,
+        business_activity=primary_business_activity(lead.notes),
+        lead_source=lead.source or "",
+    )
+    factual_reply = direct_reply(incoming.body, prospect, sender_name=org_settings.sender_name)
+    sender_previously_introduced = sender_was_introduced(history, org_settings.sender_name)
 
     # Determined from facts known *before* this message, so the prompt can ask the
     # model to weave the question in naturally alongside answering whatever the
@@ -271,6 +287,7 @@ async def run_turn(
         material.title if material else None,
         knowledge_context,
         org_settings.sender_name,
+        sender_previously_introduced,
     )
     skip_llm = (
         low_value
@@ -290,6 +307,8 @@ async def run_turn(
             contact_name=preferred_addressee(contact),
             business_context=org_settings.business_context,
             sender_name=org_settings.sender_name,
+            prospect=prospect,
+            sender_previously_introduced=sender_previously_introduced,
             timezone_name=organization.timezone,
             pending_question=None,
             available_material=material.title if material else None,
@@ -327,6 +346,7 @@ async def run_turn(
         config,
         llm_result,
         material_title=material.title if material else None,
+        forced_reply=factual_reply,
     )
     trigger = resolved.trigger
     rule = resolved.rule
