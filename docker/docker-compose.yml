@@ -81,6 +81,8 @@ services:
   beat:
     build:
       context: ../backend
+    # The scheduler is what triggers due touches. Keep it running after Docker restarts.
+    restart: unless-stopped
     env_file: ../.env
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://crm:crm@postgres:5432/crm}

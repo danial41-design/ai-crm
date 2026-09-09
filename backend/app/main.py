@@ -25,6 +25,7 @@ from app.modules.education.router import router as education_router
 from app.modules.engine.router import activity_router as autopilot_activity_router
 from app.modules.engine.router import router as autopilot_drafts_router
 from app.modules.entities.router import router as entities_router
+from app.modules.finance.router import router as finance_router
 from app.modules.hitl.router import router as hitl_router
 from app.modules.integrations.router import router as integrations_router
 from app.modules.knowledge.router import router as knowledge_router
@@ -140,6 +141,7 @@ for router in [
     # which would otherwise swallow /automations/executions.
     automations_router,
     entities_router,
+    finance_router,
     education_router,
     analytics_router,
     ai_router,

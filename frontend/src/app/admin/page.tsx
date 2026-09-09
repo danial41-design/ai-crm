@@ -18,6 +18,13 @@ type OrganizationHealth = {
   business_type: string;
   workspace_profile: "IFLOW" | "ALFA" | "HYBRID";
   kasator_enabled: boolean;
+  capacity: {
+    mode: "TAIL" | "STAGE_INTERVALS";
+    can_finish_before_followups: boolean;
+    pending_first_contacts: number;
+    capacity_before_followup: number;
+    horizon_minutes: number;
+  } | null;
   integrations: IntegrationHealth[];
   import: ImportHealth;
 };
@@ -144,6 +151,12 @@ export default function PlatformAdminPage() {
               </select>
               <button disabled={busyId === organization.id} onClick={() => void setKasator(organization, !organization.kasator_enabled)} className={`w-fit rounded-md px-2.5 py-1 text-xs font-semibold disabled:opacity-50 ${organization.kasator_enabled ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-700 text-slate-300"}`}>{organization.kasator_enabled ? "Включён" : "Выключен"}</button>
               <div className="space-y-1.5 text-xs">
+                {organization.capacity && (
+                  <p className={organization.capacity.mode === "TAIL" ? "text-amber-300" : "text-emerald-300"}>
+                    {organization.capacity.mode === "TAIL" ? "Режим хвоста" : "Интервалы этапов"}
+                    {` · ${organization.capacity.pending_first_contacts}/${organization.capacity.capacity_before_followup}`}
+                  </p>
+                )}
                 {organization.integrations.length === 0 ? <span className="text-slate-500">Нет интеграций</span> : organization.integrations.map((integration) => <p key={integration.provider} className="text-slate-300"><span className={`mr-1.5 inline-block rounded px-1.5 py-0.5 ${statusTone(integration.status)}`}>{integration.status}</span>{integration.provider}{integration.last_error ? ` · ${integration.last_error}` : ""}</p>)}
                 {organization.import && <p className="text-slate-400">Импорт: {organization.import.status} · {organization.import.progress_percent}%{organization.import.current_section ? ` · ${organization.import.current_section}` : ""}</p>}
               </div>

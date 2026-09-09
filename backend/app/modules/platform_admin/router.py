@@ -29,6 +29,7 @@ def _organization_row(
     latest_job: AlfaCRMImportJob | None,
 ) -> dict[str, Any]:
     autopilot = read_autopilot_settings(organization.settings)
+    runtime = dict((organization.settings or {}).get("autopilot_state") or {})
     return {
         "id": str(organization.id),
         "name": organization.name,
@@ -36,6 +37,7 @@ def _organization_row(
         "business_type": organization.business_type,
         "workspace_profile": read_workspace_profile(organization.settings),
         "kasator_enabled": autopilot.ai_enabled,
+        "capacity": runtime.get("capacity"),
         "integrations": [
             {"provider": row.provider, "status": row.status, "last_error": row.last_error}
             for row in integrations

@@ -550,9 +550,7 @@ class ExecutionLedger(Base, UUIDPKMixin, TenantMixin):
     attempts: Mapped[int] = mapped_column(default=1)
     result: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     error: Mapped[str | None] = mapped_column(Text, default=None)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
@@ -605,9 +603,7 @@ class AIActivity(Base, UUIDPKMixin, TenantMixin):
 
 class AIConversationMessage(Base, UUIDPKMixin, TenantMixin):
     __tablename__ = "ai_conversation_messages"
-    __table_args__ = (
-        Index("ix_ai_conversation_messages_thread", "conversation_id", "created_at"),
-    )
+    __table_args__ = (Index("ix_ai_conversation_messages_thread", "conversation_id", "created_at"),)
     conversation_id: Mapped[UUID] = mapped_column(
         ForeignKey("ai_conversations.id", ondelete="CASCADE")
     )
@@ -661,9 +657,7 @@ class AIToolExecution(Base, UUIDPKMixin, TenantMixin):
 
     __tablename__ = "ai_tool_executions"
     __table_args__ = (Index("ix_ai_tool_executions_run", "execution_id", "sequence"),)
-    execution_id: Mapped[UUID] = mapped_column(
-        ForeignKey("ai_executions.id", ondelete="CASCADE")
-    )
+    execution_id: Mapped[UUID] = mapped_column(ForeignKey("ai_executions.id", ondelete="CASCADE"))
     sequence: Mapped[int] = mapped_column()
     step_id: Mapped[str] = mapped_column(String(40))
     tool_key: Mapped[str] = mapped_column(String(120))
@@ -684,9 +678,7 @@ class AIToolExecution(Base, UUIDPKMixin, TenantMixin):
     )
     error_code: Mapped[str | None] = mapped_column(String(64), default=None)
     error_message: Mapped[str | None] = mapped_column(Text, default=None)
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     duration_ms: Mapped[int | None] = mapped_column(default=None)
 
@@ -695,9 +687,7 @@ class AIPendingTask(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
     """Clarification state: what the agent already knows and what it still must ask for."""
 
     __tablename__ = "ai_pending_tasks"
-    __table_args__ = (
-        Index("ix_ai_pending_tasks_open", "conversation_id", "state"),
-    )
+    __table_args__ = (Index("ix_ai_pending_tasks_open", "conversation_id", "state"),)
     conversation_id: Mapped[UUID] = mapped_column(
         ForeignKey("ai_conversations.id", ondelete="CASCADE")
     )
@@ -817,9 +807,7 @@ class LeadAutopilotState(Base, UUIDPKMixin, TenantMixin):
     )
     touches_sent: Mapped[int] = mapped_column(default=0)
     last_touch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
-    last_incoming_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), default=None
-    )
+    last_incoming_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     #: The first successful outbound message (AI or operator). While this is null the
     #: lead belongs to the first-contact queue; it is not a permanent UI label.
     first_touch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -857,7 +845,9 @@ class LeadTouchEvent(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
     scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     reason: Mapped[str | None] = mapped_column(Text, default=None)
-    payload: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"), default=dict)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict
+    )
 
 
 class KnowledgeAsset(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
@@ -891,9 +881,7 @@ class KnowledgeAsset(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
     )
     error: Mapped[str | None] = mapped_column(Text, default=None)
     extracted_text: Mapped[str | None] = mapped_column(Text, default=None)
-    tags: Mapped[list[str]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), default=list
-    )
+    tags: Mapped[list[str]] = mapped_column(JSON().with_variant(JSONB, "postgresql"), default=list)
     #: Whether the AI may attach this file to a client message at all. Off by default:
     #: an internal price sheet becomes sendable only when someone says so.
     sendable: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -1015,6 +1003,7 @@ class AutopilotDraft(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
 
 # Domain models live with their modules. Re-exporting keeps the established
 # ``from app.models import ...`` contract while avoiding one ever-growing file.
+from app.modules.finance.models import FinanceRecord  # noqa: E402,F401
 from app.modules.integrations.models import (  # noqa: E402,F401
     AlfaCRMImportJob,
     ExternalImportRecord,

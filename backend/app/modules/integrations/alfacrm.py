@@ -37,7 +37,9 @@ from app.models import (
     PipelineStage,
 )
 from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
+from app.modules.finance.service import project_alfacrm_record
 from app.modules.integrations.schemas import AlfaCRMImportJobOut, AlfaCRMImportRequest
+from app.modules.teachers.models import Teacher, TeacherContact
 from app.shared.audit import add_audit
 
 PROVIDER = "alfacrm"
@@ -480,6 +482,111 @@ async def _project_customer(
             )
 
 
+def _teacher_text(value: Any, *, limit: int) -> str | None:
+    """Flatten AlfaCRM's string/list/object field variants into one display value."""
+    values = value if isinstance(value, list) else [value]
+    parts: list[str] = []
+    for item in values:
+        if isinstance(item, dict):
+            item = item.get("name") or item.get("title") or item.get("value")
+        text = str(item or "").strip()
+        if text and text not in parts:
+            parts.append(text)
+    result = ", ".join(parts)
+    return result[:limit] or None
+
+
+def _teacher_gender(value: Any) -> str | None:
+    raw = str(value if value is not None else "").strip().lower()
+    return {"0": "female", "1": "male", "2": "other"}.get(raw, raw[:16] or None)
+
+
+async def _project_teacher(
+    session: AsyncSession,
+    organization_id: UUID,
+    branch: str,
+    item: dict[str, Any],
+) -> bool:
+    """Create one editable teacher from a retained AlfaCRM row.
+
+    The source snapshot remains untouched in ``ExternalImportRecord``. Once an
+    operator edits a native teacher, later imports only merge its branch access;
+    they must not silently overwrite their name, contacts or notes.
+    """
+    external_id = _id(item.get("id"))
+    if not external_id:
+        return False
+    teacher = await session.scalar(
+        select(Teacher).where(
+            Teacher.organization_id == organization_id,
+            Teacher.external_source == PROVIDER,
+            Teacher.external_id == external_id,
+        )
+    )
+    branch_ids = _ids(item.get("branch_ids"))
+    if branch and branch not in branch_ids:
+        branch_ids.append(branch)
+    if teacher is not None:
+        teacher.branch_ids = list(dict.fromkeys([*(teacher.branch_ids or []), *branch_ids]))
+        return False
+
+    name = str(item.get("name") or item.get("fio") or f"Педагог AlfaCRM #{external_id}").strip()
+    teacher = Teacher(
+        organization_id=organization_id,
+        full_name=name[:240] or f"Педагог AlfaCRM #{external_id}",
+        birth_date=_date(item.get("dob") or item.get("birth_date")),
+        gender=_teacher_gender(item.get("gender")),
+        qualification=_teacher_text(item.get("teacher-to-skill"), limit=240),
+        avatar_url=_teacher_text(item.get("avatar_url"), limit=1000),
+        hired_at=_date(item.get("e_date") or item.get("hired_at")),
+        note=_teacher_text(item.get("note"), limit=4000),
+        status="ACTIVE",
+        branch_ids=branch_ids,
+        external_source=PROVIDER,
+        external_id=external_id,
+    )
+    phone = _phone(item.get("phone") or item.get("phones"))
+    email = _email(item.get("email") or item.get("emails"))
+    if phone:
+        teacher.contacts.append(
+            TeacherContact(organization_id=organization_id, kind="mobile", value=phone, position=0)
+        )
+    if email:
+        teacher.contacts.append(
+            TeacherContact(
+                organization_id=organization_id,
+                kind="email",
+                value=email,
+                position=1 if phone else 0,
+            )
+        )
+    session.add(teacher)
+    return True
+
+
+async def project_saved_teachers(session: AsyncSession, organization_id: UUID) -> int:
+    """Backfill the native roster from a completed AlfaCRM import, idempotently."""
+    rows = (
+        await session.execute(
+            select(ExternalImportRecord)
+            .where(
+                ExternalImportRecord.organization_id == organization_id,
+                ExternalImportRecord.provider == PROVIDER,
+                ExternalImportRecord.entity_type == "teacher",
+            )
+            .order_by(ExternalImportRecord.created_at)
+        )
+    ).scalars()
+    created = 0
+    for row in rows:
+        source = (row.data or {}).get("source", {})
+        if isinstance(source, dict) and await _project_teacher(
+            session, organization_id, row.branch_external_id, source
+        ):
+            created += 1
+    return created
+
+
 async def _project_lesson(
     session: AsyncSession,
     actor: ActorContext,
@@ -642,6 +749,16 @@ async def import_alfacrm(
                 counts[entity] = counts.get(entity, 0) + len(items)
                 for item in items:
                     await _record(session, actor.organization_id, entity, branch, item)
+                    await project_alfacrm_record(
+                        session,
+                        actor.organization_id,
+                        entity,
+                        branch,
+                        _id(item.get("id")),
+                        item,
+                    )
+                    if entity == "teacher":
+                        await _project_teacher(session, actor.organization_id, branch, item)
                 # Each API collection is an independent checkpoint. A timeout
                 # in a large history collection must not roll back customers,
                 # payments, lessons or the preceding dictionaries.

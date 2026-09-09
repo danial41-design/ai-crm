@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -76,6 +76,89 @@ class TouchDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reply: str = Field(min_length=1, max_length=800)
+
+
+async def _initial_queue_forecasts(
+    session: AsyncSession,
+) -> tuple[dict[UUID, touch_schedule.InitialQueueForecast], bool]:
+    """Recalculate automatic tail mode from current data on every scheduler pass."""
+    counts = list(
+        (
+            await session.execute(
+                select(Lead.organization_id, Lead.stage_id, func.count(Lead.id))
+                .join(PipelineStage, PipelineStage.id == Lead.stage_id)
+                .outerjoin(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
+                .where(
+                    Lead.status == "OPEN",
+                    Lead.ai_paused.is_(False),
+                    Lead.contact_id.is_not(None),
+                    PipelineStage.type == "OPEN",
+                    LeadAutopilotState.first_touch_at.is_(None),
+                    or_(
+                        LeadAutopilotState.id.is_(None),
+                        LeadAutopilotState.touch_status.in_(
+                            [touch_schedule.PLANNED, touch_schedule.RETRY]
+                        ),
+                    ),
+                )
+                .group_by(Lead.organization_id, Lead.stage_id)
+            )
+        ).all()
+    )
+    stage_ids = {stage_id for _organization_id, stage_id, _count in counts}
+    if stage_ids:
+        stage_rows = (
+            await session.execute(select(PipelineStage).where(PipelineStage.id.in_(stage_ids)))
+        ).scalars()
+        stages = {stage.id: stage for stage in stage_rows}
+    else:
+        stages = {}
+    organizations = {
+        organization.id: organization
+        for organization in (await session.execute(select(Organization))).scalars()
+    }
+    pending_by_org: dict[UUID, int] = {}
+    horizon_by_org: dict[UUID, Any] = {}
+    for organization_id, stage_id, count in counts:
+        stage = stages.get(stage_id)
+        if stage is None:
+            continue
+        config = read_stage_config(stage.settings)
+        if not config.touch.enabled:
+            continue
+        pending_by_org[organization_id] = pending_by_org.get(organization_id, 0) + int(count)
+        interval = touch_schedule.interval_for(config, 0)
+        previous = horizon_by_org.get(organization_id)
+        horizon_by_org[organization_id] = interval if previous is None else min(previous, interval)
+
+    forecasts: dict[UUID, touch_schedule.InitialQueueForecast] = {}
+    changed = False
+    for organization_id, organization in organizations.items():
+        pending = pending_by_org.get(organization_id, 0)
+        horizon = horizon_by_org.get(organization_id)
+        if horizon is None:
+            forecast = touch_schedule.InitialQueueForecast(pending, 0, 0, True)
+        else:
+            forecast = touch_schedule.forecast_initial_queue(
+                pending,
+                horizon,
+                read_autopilot_settings(organization.settings),
+                organization.timezone,
+            )
+        forecasts[organization_id] = forecast
+        runtime = dict((organization.settings or {}).get("autopilot_state") or {})
+        capacity_state = {
+            "mode": "TAIL" if forecast.tail_mode else "STAGE_INTERVALS",
+            "can_finish_before_followups": forecast.can_finish_before_followups,
+            "pending_first_contacts": forecast.pending_first_contacts,
+            "capacity_before_followup": forecast.capacity_before_followup,
+            "horizon_minutes": forecast.horizon_minutes,
+        }
+        if runtime.get("capacity") != capacity_state:
+            runtime["capacity"] = capacity_state
+            organization.settings = {**(organization.settings or {}), "autopilot_state": runtime}
+            changed = True
+    return forecasts, changed
 
 
 def _phone_candidates(*values: str | None) -> list[str]:
@@ -722,11 +805,11 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
 
 
 async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str, int]:
-    """Run a fair, durable queue rather than repeatedly deriving due work from chat.
+    """Run a durable queue with automatic throughput-aware tail protection.
 
-    First contacts are FIFO and get most capacity, but overdue follow-ups always keep
-    a reserved share. This is what prevents a constant import stream from making an
-    existing client invisible for weeks.
+    When all untouched leads fit before the shortest stage interval, ordinary
+    stage follow-ups retain their reserved share. If they do not fit, first contacts
+    temporarily receive the whole organization lane until the forecast recovers.
     """
     # A worker can be off while the database keeps accepting imports and manual
     # schedules. Before looking for due work, turn every missed planned touch into
@@ -734,6 +817,35 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
     # worker/Docker restart without a separate migration or startup hook.
     requeued = await touch_schedule.recover_overdue_queues(session)
     if requeued:
+        await session.commit()
+
+    capacity_forecasts, capacity_state_changed = await _initial_queue_forecasts(session)
+    normal_organizations = {
+        organization_id
+        for organization_id, forecast in capacity_forecasts.items()
+        if not forecast.tail_mode
+    }
+    if normal_organizations:
+        delayed_followups = list(
+            (
+                await session.execute(
+                    select(LeadAutopilotState).where(
+                        LeadAutopilotState.organization_id.in_(normal_organizations),
+                        LeadAutopilotState.first_touch_at.is_not(None),
+                        LeadAutopilotState.touch_status == touch_schedule.RETRY,
+                        LeadAutopilotState.retry_count == 0,
+                        LeadAutopilotState.last_touch_error.is_(None),
+                        LeadAutopilotState.scheduled_for.is_not(None),
+                        LeadAutopilotState.next_attempt_at > LeadAutopilotState.scheduled_for,
+                    )
+                )
+            ).scalars()
+        )
+    else:
+        delayed_followups = []
+    for state in delayed_followups:
+        await touch_schedule.restore_capacity_delay(session, state)
+    if capacity_state_changed or delayed_followups:
         await session.commit()
 
     # Lazy backfill gives pre-migration leads a durable plan without a disruptive
@@ -809,15 +921,25 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
                     LeadAutopilotState.next_attempt_at.is_not(None),
                     LeadAutopilotState.next_attempt_at <= utcnow(),
                 )
-                .order_by(LeadAutopilotState.scheduled_for, Lead.id)
+                .order_by(
+                    LeadAutopilotState.first_touch_at.is_not(None),
+                    LeadAutopilotState.scheduled_for,
+                    Lead.id,
+                )
                 .limit(limit * 4)
             )
         ).all()
     )
     first = [item for item in due if item[2].first_touch_at is None]
-    followups = [item for item in due if item[2].first_touch_at is not None]
-    # Reserve 20% for old work. When one bucket is empty, the other receives all
-    # available capacity; within either bucket the SQL order is stable FIFO/oldest due.
+    normal_forecast = touch_schedule.InitialQueueForecast(0, 0, 0, True)
+    followups = [
+        item
+        for item in due
+        if item[2].first_touch_at is not None
+        and not capacity_forecasts.get(item[1], normal_forecast).tail_mode
+    ]
+    # In normal mode reserve 20% for old work. Tail-mode organizations contribute
+    # no follow-ups here, so their whole lane remains available to untouched leads.
     first_quota = min(len(first), max(0, (limit * 4) // 5))
     follow_quota = min(len(followups), limit - first_quota)
     selected = first[:first_quota] + followups[:follow_quota]

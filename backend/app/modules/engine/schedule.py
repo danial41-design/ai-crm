@@ -8,7 +8,8 @@ look as though its promised date was silently moved.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -49,6 +50,91 @@ NEEDS_PLAN = "NEEDS_PLAN"
 # and never blocks the independently scheduled slots of other imported leads.
 RETRY_DELAYS_MINUTES = (5, 15, 30, 30, 30, 30, 30, 30)
 MAX_DELIVERY_FAILURES = len(RETRY_DELAYS_MINUTES)
+
+
+@dataclass(frozen=True, slots=True)
+class InitialQueueForecast:
+    """Whether the untouched queue fits before its earliest stage follow-up."""
+
+    pending_first_contacts: int
+    capacity_before_followup: int
+    horizon_minutes: int
+    can_finish_before_followups: bool
+
+    @property
+    def tail_mode(self) -> bool:
+        return not self.can_finish_before_followups
+
+
+def _initiative_minutes_between(
+    start_at: datetime,
+    end_at: datetime,
+    *,
+    active_hours: tuple[int, int] | None,
+    timezone_name: str,
+) -> int:
+    """Count send-window minutes in a UTC interval, including overnight windows."""
+    start_utc = as_utc(start_at)
+    end_utc = as_utc(end_at)
+    if end_utc <= start_utc:
+        return 0
+    if active_hours is None or active_hours[0] == active_hours[1]:
+        return int((end_utc - start_utc).total_seconds() // 60)
+    try:
+        timezone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        return int((end_utc - start_utc).total_seconds() // 60)
+
+    window_start_hour, window_end_hour = active_hours
+    first_day: date = start_utc.astimezone(timezone).date() - timedelta(days=1)
+    last_day: date = end_utc.astimezone(timezone).date()
+    day = first_day
+    available_seconds = 0.0
+    while day <= last_day:
+        local_start = datetime.combine(day, time(hour=window_start_hour), tzinfo=timezone)
+        local_end_day = day if window_start_hour < window_end_hour else day + timedelta(days=1)
+        local_end = datetime.combine(local_end_day, time(hour=window_end_hour), tzinfo=timezone)
+        window_start = as_utc(local_start)
+        window_end = as_utc(local_end)
+        overlap_start = max(start_utc, window_start)
+        overlap_end = min(end_utc, window_end)
+        if overlap_end > overlap_start:
+            available_seconds += (overlap_end - overlap_start).total_seconds()
+        day += timedelta(days=1)
+    return int(available_seconds // 60)
+
+
+def forecast_initial_queue(
+    pending_first_contacts: int,
+    first_followup_after: timedelta,
+    settings: AutopilotOrgSettings,
+    timezone_name: str,
+    *,
+    now: datetime | None = None,
+) -> InitialQueueForecast:
+    """Conservatively forecast throughput behind the automatic tail-mode switch.
+
+    The maximum configured minute pause is intentional: `can_finish` means the
+    queue fits even at the slow end of the random range, not merely on average.
+    """
+    current = as_utc(now or utcnow())
+    horizon = max(first_followup_after, timedelta(0))
+    horizon_minutes = max(0, int(horizon.total_seconds() // 60))
+    pause_minutes = settings.send_pause_max_minutes
+    available_minutes = _initiative_minutes_between(
+        current,
+        current + horizon,
+        active_hours=settings.active_hours,
+        timezone_name=timezone_name,
+    )
+    pending = max(0, pending_first_contacts)
+    capacity = pending if pause_minutes == 0 else available_minutes // pause_minutes
+    return InitialQueueForecast(
+        pending_first_contacts=pending,
+        capacity_before_followup=capacity,
+        horizon_minutes=horizon_minutes,
+        can_finish_before_followups=pending <= capacity,
+    )
 
 
 def progressive_plan(settings: AutopilotOrgSettings) -> dict:
@@ -205,11 +291,19 @@ async def schedule_new_first_touch(
         state.scheduled_for = current
         state.next_attempt_at = current
         state.schedule_source = "MANUAL_NOW"
-        record_event(session, state, "priority_queued", reason="Пользователь выбрал «написать сейчас»")
+        record_event(
+            session,
+            state,
+            "priority_queued",
+            reason="Пользователь выбрал «написать сейчас»",
+        )
         settings = read_autopilot_settings(organization.settings)
         slot = next_initiative_slot(
             current + timedelta(
-                minutes=random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
+                minutes=random.randint(
+                    settings.send_pause_min_minutes,
+                    settings.send_pause_max_minutes,
+                )
             ),
             active_hours=settings.active_hours,
             timezone_name=organization.timezone,
@@ -236,8 +330,16 @@ async def schedule_new_first_touch(
             queued.scheduled_for = slot
             queued.next_attempt_at = slot
             queued.schedule_source = "QUEUE_REBUILD"
-            interval = random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
-            record_event(session, queued, "queue_shifted", reason="Приоритетное касание добавлено перед очередью")
+            interval = random.randint(
+                settings.send_pause_min_minutes,
+                settings.send_pause_max_minutes,
+            )
+            record_event(
+                session,
+                queued,
+                "queue_shifted",
+                reason="Приоритетное касание добавлено перед очередью",
+            )
             slot = next_initiative_slot(
                 slot + timedelta(minutes=interval),
                 active_hours=settings.active_hours,
@@ -817,6 +919,26 @@ async def postpone_for_capacity(session: AsyncSession, state: LeadAutopilotState
     if state.touch_status != DELETE_PENDING:
         state.touch_status = RETRY
     record_event(session, state, "capacity_delayed", reason="Очередь касаний перенесена на день")
+
+
+async def restore_capacity_delay(session: AsyncSession, state: LeadAutopilotState) -> None:
+    """Make an overdue follow-up eligible immediately after tail mode ends."""
+    if (
+        state.first_touch_at is None
+        or state.scheduled_for is None
+        or state.retry_count != 0
+        or state.last_touch_error is not None
+    ):
+        return
+    state.next_attempt_at = max(utcnow(), as_utc(state.scheduled_for))
+    if state.touch_status == RETRY:
+        state.touch_status = PLANNED
+    record_event(
+        session,
+        state,
+        "capacity_restored",
+        reason="Хвост первых касаний снова помещается до интервала этапа",
+    )
 
 
 async def record_failure(session: AsyncSession, state: LeadAutopilotState, reason: str) -> None:

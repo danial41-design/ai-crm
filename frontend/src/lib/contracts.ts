@@ -470,6 +470,47 @@ export type EducationRecord = {
   updated_at: string | null;
 };
 
+export type FinanceKind =
+  | "PAYMENT"
+  | "ACCOUNT"
+  | "PAYMENT_TYPE"
+  | "ITEM"
+  | "ITEM_CATEGORY"
+  | "DISCOUNT"
+  | "BONUS";
+
+export type FinanceRecord = {
+  id: string;
+  kind: FinanceKind;
+  source: "IFLOW" | "ALFACRM";
+  external_id: string | null;
+  branch_external_id: string | null;
+  name: string;
+  occurred_on: string | null;
+  amount: string | null;
+  customer_external_id: string | null;
+  customer_name: string | null;
+  status: string;
+  note: string | null;
+  payload: Record<string, unknown>;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type FinancePage = {
+  items: FinanceRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+
+export type FinanceSummary = {
+  income: string;
+  expense: string;
+  net: string;
+  payments: number;
+};
+
 /** One uploaded company material. `text_length` stands in for the extraction itself:
  *  returning every material's full text on a list request would be megabytes. */
 export type KnowledgeAsset = {
