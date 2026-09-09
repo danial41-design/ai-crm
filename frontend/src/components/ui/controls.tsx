@@ -76,8 +76,12 @@ const TINTS = [
 ];
 
 /** Stable per-name tint: the same client keeps the same colour across reloads,
- *  which is what makes a list scannable without photographs. */
-export function Avatar({ name, size = 34 }: { name: string; size?: number }) {
+ *  which is what makes a list scannable without photographs.
+ *
+ *  `src` is for the records that do have one — an imported teacher carries the
+ *  photo URL the other CRM hosts. Initials stay underneath it, so a URL that
+ *  fails to load degrades to the tinted monogram rather than a broken image. */
+export function Avatar({ name, size = 34, src }: { name: string; size?: number; src?: string | null }) {
   const clean = name.trim() || "?";
   const initials = clean
     .split(/\s+/)
@@ -92,9 +96,25 @@ export function Avatar({ name, size = 34 }: { name: string; size?: number }) {
     <span
       aria-hidden="true"
       style={{ width: size, height: size, fontSize: Math.round(size * 0.38) }}
-      className={`grid shrink-0 place-items-center rounded-full font-semibold tracking-[-.02em] ${TINTS[hash % TINTS.length]}`}
+      className={`relative grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold tracking-[-.02em] ${TINTS[hash % TINTS.length]}`}
     >
       {initials}
+      {src && (
+        /* Layered over the monogram rather than replacing it: a URL that 404s
+           then shows the initials instead of a broken-image glyph. A plain
+           `<img>` because the URL is an arbitrary external host from another
+           CRM, and `next/image` only serves hosts configured up front. */
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          className="absolute inset-0 h-full w-full object-cover"
+          onError={(event) => {
+            event.currentTarget.style.display = "none";
+          }}
+        />
+      )}
     </span>
   );
 }

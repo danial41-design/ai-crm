@@ -24,6 +24,7 @@ def serialize(item: Lesson) -> dict[str, Any]:
         "subject_name": item.subject_name,
         "room_name": item.room_name,
         "teacher_names": item.teacher_names or [],
+        "teacher_ids": [str(value) for value in (item.teacher_ids or [])],
         "group_names": item.group_names or [],
         "customer_names": item.customer_names or [],
         "note": item.note,

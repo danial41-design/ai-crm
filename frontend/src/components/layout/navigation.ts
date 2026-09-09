@@ -107,7 +107,7 @@ const ALFA_NAV: readonly WorkspaceRoute[] = [
     description: "Действующие клиенты, обучение, оплаты и история работы.",
   },
   { key: "groups", label: "Группы", icon: UsersRound, href: "/groups", description: "Учебные группы, состав и расписание." },
-  { key: "teachers", label: "Педагоги", icon: GraduationCap, href: "/teachers", description: "Педагоги, предметы и рабочая нагрузка." },
+  { key: "teachers", label: "Педагоги", icon: GraduationCap, href: "/teachers", description: "Управление преподавателями и их расписанием." },
   { key: "finance", label: "Финансы", icon: Wallet, href: "/finance", description: "Платежи, скидки и бонусы клиентов." },
   { key: "passes", label: "Абонементы", icon: Ticket, href: "/passes", description: "Тарифы и абонементы учеников." },
   {

@@ -37,6 +37,7 @@ from app.modules.organizations.router import router as organizations_router
 from app.modules.outreach.router import router as outreach_router
 from app.modules.pipelines.router import router as pipelines_router
 from app.modules.platform_admin.router import router as platform_admin_router
+from app.modules.teachers.router import router as teachers_router
 
 # # ZAKAZ_SUBPATH_DEPLOYMENT_V1
 app = FastAPI(title=settings.app_name, version="0.1.0", root_path=settings.api_root_path)
@@ -148,6 +149,7 @@ for router in [
     waha_webhook_router,
     knowledge_router,
     lessons_router,
+    teachers_router,
     outreach_router,
     autopilot_drafts_router,
     autopilot_activity_router,

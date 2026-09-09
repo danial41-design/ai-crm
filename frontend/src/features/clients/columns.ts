@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useColumnPreferences } from "@/lib/column-prefs";
 import type { SortKey } from "./model";
 
 /* ==========================================================================
@@ -53,93 +53,9 @@ export const COLUMNS: readonly ColumnDef[] = [
 const DEFAULTS: readonly ColumnKey[] = ["status", "contacts", "amount", "owner", "next"];
 
 const STORAGE_KEY = "iflow.clients.columns.v1";
-/** The snapshot both the server and a storage-less browser see. */
-const DEFAULT_SNAPSHOT = JSON.stringify(DEFAULTS);
+const ORDER = COLUMNS.map((column) => column.key);
 
-const listeners = new Set<() => void>();
-
-function announce() {
-  for (const listener of listeners) listener();
-}
-
-/**
- * Subscribes to our own writes and to `storage`, which fires in *other* tabs —
- * so turning a column on in one tab updates the list in the next.
- */
-function subscribe(onChange: () => void): () => void {
-  listeners.add(onChange);
-  window.addEventListener("storage", onChange);
-  return () => {
-    listeners.delete(onChange);
-    window.removeEventListener("storage", onChange);
-  };
-}
-
-/** Returns the raw string, not a parsed array: the snapshot has to be reference
- *  stable between reads, and a fresh array every call would loop forever. */
-function snapshot(): string {
-  try {
-    return window.localStorage.getItem(STORAGE_KEY) ?? DEFAULT_SNAPSHOT;
-  } catch {
-    return DEFAULT_SNAPSHOT;
-  }
-}
-
-function parse(raw: string): ColumnKey[] {
-  const known = new Set(COLUMNS.map((column) => column.key));
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value)) return [...DEFAULTS];
-    // Filtered against the current definitions so a column removed in a later
-    // release cannot resurrect itself from an old browser's storage.
-    return value.filter((key): key is ColumnKey => typeof key === "string" && known.has(key as ColumnKey));
-  } catch {
-    return [...DEFAULTS];
-  }
-}
-
-/**
- * The visible column set, remembered per browser.
- *
- * There is no server-side UI-preferences store in this project, so this uses
- * `localStorage` — read through `useSyncExternalStore`, which is what lets the
- * server render the defaults and the browser adopt the stored choice on
- * hydration without a state update chasing the first paint.
- */
+/** The visible column set, remembered per browser. */
 export function useColumns() {
-  const raw = useSyncExternalStore(subscribe, snapshot, () => DEFAULT_SNAPSHOT);
-  const visible = useMemo(() => parse(raw), [raw]);
-
-  const write = useCallback((next: readonly ColumnKey[]) => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // A browser refusing storage still gets the change for this session.
-    }
-    announce();
-  }, []);
-
-  const toggle = useCallback(
-    (key: ColumnKey, next: boolean) => {
-      const current = parse(snapshot());
-      // Rebuilt from COLUMNS so the stored order always matches the table's.
-      write(
-        next
-          ? COLUMNS.filter((column) => column.key === key || current.includes(column.key)).map((column) => column.key)
-          : current.filter((item) => item !== key),
-      );
-    },
-    [write],
-  );
-
-  const reset = useCallback(() => {
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      /* nothing to clean up */
-    }
-    announce();
-  }, []);
-
-  return { visible, toggle, reset };
+  return useColumnPreferences(STORAGE_KEY, ORDER, DEFAULTS);
 }
