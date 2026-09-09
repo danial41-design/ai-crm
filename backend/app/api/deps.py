@@ -51,6 +51,23 @@ async def get_actor(session: SessionDep, token: Annotated[str, Depends(oauth2)])
 ActorDep = Annotated[ActorContext, Depends(get_actor)]
 
 
+async def get_platform_admin(actor: ActorDep, session: SessionDep) -> ActorContext:
+    """Authorize the IFlow operator console, never a tenant role alone.
+
+    Tenant OWNER/ADMIN roles manage one organization. The platform console can
+    inspect every organization, so it is guarded by an explicit deployment
+    allow-list rather than by a role a customer could assign to themselves.
+    """
+    user = await session.get(User, actor.user_id)
+    allowed = settings.platform_admin_email_set
+    if user is None or not allowed or user.email.lower() not in allowed:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Platform administrator access required")
+    return actor
+
+
+PlatformAdminDep = Annotated[ActorContext, Depends(get_platform_admin)]
+
+
 def get_tenant(actor: ActorDep) -> TenantContext:
     return actor.tenant
 

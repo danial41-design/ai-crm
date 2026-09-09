@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
-import Script from "next/script";
 import "./globals.css";
 
 // Variable axis: two files instead of eight, and every weight the landing
@@ -27,31 +26,9 @@ export const metadata: Metadata = {
   },
 };
 
-/**
- * Stamps the saved workspace theme before first paint so the sidebar never
- * flashes light on a dark workspace. Only the attribute is set here: the
- * matching `color-scheme` is scoped to `.workspace` in globals.css, which
- * keeps the public pages light whatever the operator picked.
- *
- * The same pass decides whether the landing may animate. `iflow-motion` is the
- * switch every reveal reads: without it the marketing page renders in its
- * final state, which is what a no-JS or reduced-motion visitor gets.
- */
-const bootstrap = `
-(()=>{try{const t=localStorage.getItem("onaicode_theme");
-document.documentElement.dataset.theme=t==="light"?"light":"dark"}
-catch(_){document.documentElement.dataset.theme="dark"}
-try{if(!matchMedia("(prefers-reduced-motion: reduce)").matches)
-document.documentElement.classList.add("iflow-motion")}catch(_){}})()`;
-
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="ru" className={inter.variable} suppressHydrationWarning>
-      <head>
-        <Script id="workspace-bootstrap" strategy="beforeInteractive">
-          {bootstrap}
-        </Script>
-      </head>
       <body>{children}</body>
     </html>
   );

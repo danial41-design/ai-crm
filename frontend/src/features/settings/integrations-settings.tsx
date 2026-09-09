@@ -19,7 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Panel } from "@/components/ui/panel";
 import { api, apiOrigin } from "@/lib/api";
 import type {
-  AlfaCRMImportResult,
+  AlfaCRMImportJob,
   Integration,
   WahaConnected,
   WahaQrResponse,
@@ -363,16 +363,49 @@ function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) 
   const [email, setEmail] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [branches, setBranches] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<AlfaCRMImportResult | null>(null);
+  const [job, setJob] = useState<AlfaCRMImportJob | null>(null);
+
+  const loadJob = useCallback(async () => {
+    try {
+      const latest = await api<AlfaCRMImportJob | null>("/integrations/alfacrm/import/latest");
+      setJob(latest);
+      return latest;
+    } catch {
+      // The settings page itself handles connection failures. A short polling
+      // failure must not erase the last known import progress from the screen.
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadJob();
+  }, [loadJob]);
+
+  const isActive = job?.status === "QUEUED" || job?.status === "RUNNING";
+
+  useEffect(() => {
+    if (isActive) setOpen(true);
+  }, [isActive]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    const timer = window.setInterval(() => void loadJob(), 2_000);
+    return () => window.clearInterval(timer);
+  }, [isActive, loadJob]);
+
+  useEffect(() => {
+    if (job?.status === "COMPLETED" || job?.status === "COMPLETED_WITH_WARNINGS") {
+      void onImported();
+    }
+  }, [job?.status, onImported]);
 
   async function runImport() {
-    setBusy(true);
+    setStarting(true);
     setError("");
-    setResult(null);
     try {
-      const imported = await api<AlfaCRMImportResult>("/integrations/alfacrm/import", {
+      const started = await api<AlfaCRMImportJob>("/integrations/alfacrm/import", {
         method: "POST",
         body: JSON.stringify({
           hostname,
@@ -386,13 +419,12 @@ function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) 
             .filter(Number.isInteger),
         }),
       });
-      setResult(imported);
+      setJob(started);
       setApiKey("");
-      await onImported();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Импорт из АльфаCRM не удался.");
     } finally {
-      setBusy(false);
+      setStarting(false);
     }
   }
 
@@ -404,7 +436,7 @@ function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) 
           <div>
             <b className="text-[16px] font-bold text-heading">Импорт из АльфаCRM</b>
             <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">Переносит филиалы, клиентов, педагогов, группы, предметы, аудитории, уроки, расписание, платежи и коммуникации. Повторный импорт обновляет записи по ID.</p>
-            <p className="mt-1 text-[11px] text-faint">API-ключ используется только во время переноса и не сохраняется.</p>
+            <p className="mt-1 text-[11px] text-faint">Импорт продолжается в фоне, даже если перейти в другой раздел или выйти из аккаунта. API-ключ не сохраняется в CRM.</p>
           </div>
         </div>
         <button type="button" onClick={() => setOpen((value) => !value)} className="inline-flex items-center gap-2 rounded-xl border border-line px-4 py-2.5 text-[12px] font-bold hover:bg-subtle"><Download size={16} />{open ? "Скрыть" : "Начать импорт"}</button>
@@ -419,14 +451,21 @@ function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) 
             <label className="text-[12px] text-muted">ID филиалов, необязательно<input className={`${FIELD} mt-1`} value={branches} onChange={(e) => setBranches(e.target.value)} placeholder="1, 2 — пусто означает все" /></label>
           </div>
           <div className="mt-4 flex items-center gap-3">
-            <button type="button" disabled={busy || !hostname || !email || !apiKey} onClick={() => void runImport()} className="inline-flex items-center gap-2 rounded-xl bg-solid px-5 py-2.5 text-[13px] font-bold text-solid-fg hover:bg-solid-hover disabled:opacity-50">{busy ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}{busy ? "Переносим данные…" : "Импортировать данные"}</button>
-            {busy && <span className="text-[11px] text-muted">Большой кабинет может переноситься несколько минут. Не закрывайте страницу.</span>}
+            <button type="button" disabled={starting || isActive || !hostname || !email || !apiKey} onClick={() => void runImport()} className="inline-flex items-center gap-2 rounded-xl bg-solid px-5 py-2.5 text-[13px] font-bold text-solid-fg hover:bg-solid-hover disabled:opacity-50">{starting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}{starting ? "Ставим в очередь…" : isActive ? "Импорт уже выполняется" : "Импортировать данные"}</button>
+            {isActive && <span className="text-[11px] text-muted">Можно закрыть эту страницу — импорт не остановится.</span>}
           </div>
-          {result && (
-            <div className="mt-4 rounded-xl border border-accent-border bg-accent-soft p-4 text-[12px]">
-              <b className="text-heading">Импорт завершён</b>
-              <p className="mt-1 text-muted">Филиалов: {result.branches.length}. {Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join(" · ") || "Записей не найдено"}</p>
-              {result.errors.length > 0 && <details className="mt-2 text-warn"><summary>Не удалось прочитать разделов: {result.errors.length}</summary><ul className="mt-1 list-disc pl-5">{result.errors.map((item) => <li key={item}>{item}</li>)}</ul></details>}
+          {job && isActive && (
+            <div className="mt-4 rounded-xl border border-info-border bg-info-soft p-4 text-[12px]">
+              <div className="flex items-center justify-between gap-3 text-heading"><b>Импорт выполняется</b><span className="font-bold">{job.progress_percent}%</span></div>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-panel"><div className="h-full rounded-full bg-solid transition-all duration-500" style={{ width: `${job.progress_percent}%` }} /></div>
+              <p className="mt-2 text-muted">{job.current_section || "Подготовка"}{job.progress_total > 0 ? ` · ${job.progress_current} из ${job.progress_total} разделов` : ""}</p>
+            </div>
+          )}
+          {job && !isActive && (
+            <div className={`mt-4 rounded-xl border p-4 text-[12px] ${job.status === "FAILED" ? "border-danger-border bg-danger-soft" : "border-accent-border bg-accent-soft"}`}>
+              <b className="text-heading">{job.status === "FAILED" ? "Импорт не завершён" : job.status === "COMPLETED_WITH_WARNINGS" ? "Импорт завершён с предупреждениями" : "Импорт завершён"}</b>
+              <p className="mt-1 text-muted">Филиалов: {job.branches.length}. {Object.entries(job.counts).map(([key, value]) => `${key}: ${value}`).join(" · ") || "Записей не найдено"}</p>
+              {job.errors.length > 0 && <details className="mt-2 text-warn"><summary>Сообщения импорта: {job.errors.length}</summary><ul className="mt-1 list-disc pl-5">{job.errors.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></details>}
             </div>
           )}
         </div>

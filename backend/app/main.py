@@ -21,21 +21,22 @@ from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.router import router as auth_router
 from app.modules.automations.router import router as automations_router
 from app.modules.csv_import.router import router as csv_import_router
+from app.modules.education.router import router as education_router
 from app.modules.engine.router import activity_router as autopilot_activity_router
 from app.modules.engine.router import router as autopilot_drafts_router
-from app.modules.education.router import router as education_router
 from app.modules.entities.router import router as entities_router
 from app.modules.hitl.router import router as hitl_router
 from app.modules.integrations.router import router as integrations_router
 from app.modules.knowledge.router import router as knowledge_router
-from app.modules.lessons.router import router as lessons_router
 from app.modules.leads.router import router as leads_router
+from app.modules.lessons.router import router as lessons_router
 from app.modules.messages.router import router as messages_router
 from app.modules.messages.router import webhook_router as waha_webhook_router
 from app.modules.onboarding.router import router as onboarding_router
 from app.modules.organizations.router import router as organizations_router
 from app.modules.outreach.router import router as outreach_router
 from app.modules.pipelines.router import router as pipelines_router
+from app.modules.platform_admin.router import router as platform_admin_router
 
 # # ZAKAZ_SUBPATH_DEPLOYMENT_V1
 app = FastAPI(title=settings.app_name, version="0.1.0", root_path=settings.api_root_path)
@@ -129,6 +130,7 @@ async def metrics() -> Response:
 for router in [
     auth_router,
     organizations_router,
+    platform_admin_router,
     onboarding_router,
     csv_import_router,
     pipelines_router,

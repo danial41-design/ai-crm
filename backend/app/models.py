@@ -1015,5 +1015,8 @@ class AutopilotDraft(Base, UUIDPKMixin, TimestampMixin, TenantMixin):
 
 # Domain models live with their modules. Re-exporting keeps the established
 # ``from app.models import ...`` contract while avoiding one ever-growing file.
-from app.modules.integrations.models import ExternalImportRecord  # noqa: E402,F401
+from app.modules.integrations.models import (  # noqa: E402,F401
+    AlfaCRMImportJob,
+    ExternalImportRecord,
+)
 from app.modules.lessons.models import Lesson  # noqa: E402,F401

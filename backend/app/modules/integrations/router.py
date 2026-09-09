@@ -4,8 +4,16 @@ from uuid import UUID
 from fastapi import APIRouter, status
 
 from app.api.deps import ActorDep, SessionDep
-from app.modules.integrations.alfacrm import import_alfacrm
-from app.modules.integrations.schemas import AlfaCRMImportRequest, AlfaCRMImportResult, WahaConnectRequest
+from app.modules.integrations.alfacrm import (
+    latest_alfacrm_import,
+    list_alfacrm_branches,
+    start_alfacrm_import,
+)
+from app.modules.integrations.schemas import (
+    AlfaCRMImportJobOut,
+    AlfaCRMImportRequest,
+    WahaConnectRequest,
+)
 from app.modules.integrations.service import (
     check_qr_session_status,
     connect_waha,
@@ -20,10 +28,22 @@ from app.modules.integrations.service import (
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
 
-@router.post("/alfacrm/import", response_model=AlfaCRMImportResult)
+@router.post(
+    "/alfacrm/import", response_model=AlfaCRMImportJobOut, status_code=status.HTTP_202_ACCEPTED
+)
 async def import_alfacrm_route(data: AlfaCRMImportRequest, actor: ActorDep, session: SessionDep):
-    """One-time import. Credentials are held in memory only for this request."""
-    return await import_alfacrm(session, actor, data)
+    """Start a background import; navigation cannot cancel the worker task."""
+    return await start_alfacrm_import(session, actor, data)
+
+
+@router.get("/alfacrm/import/latest", response_model=AlfaCRMImportJobOut | None)
+async def latest_alfacrm_import_route(actor: ActorDep, session: SessionDep):
+    return await latest_alfacrm_import(session, actor)
+
+
+@router.get("/alfacrm/branches")
+async def alfacrm_branches_route(actor: ActorDep, session: SessionDep) -> list[dict[str, str]]:
+    return await list_alfacrm_branches(session, actor)
 
 
 @router.get("")

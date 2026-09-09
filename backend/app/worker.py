@@ -163,6 +163,21 @@ def run_autopilot_touch_now(organization_id: str, lead_id: str) -> dict[str, str
     return {"status": outcome.status, "reason": outcome.reason or ""}
 
 
+@celery_app.task(  # type: ignore[untyped-decorator]
+    name="integrations.alfacrm_import",
+    autoretry_for=(ConnectionError,),
+    retry_backoff=True,
+    max_retries=5,
+)
+def run_alfacrm_import_task(job_id: str, api_key: str) -> dict[str, Any]:
+    """Run a durable AlfaCRM transfer outside the browser request lifecycle."""
+    from uuid import UUID
+
+    from app.modules.integrations.alfacrm import run_alfacrm_import_job
+
+    return _run(lambda session: run_alfacrm_import_job(session, UUID(job_id), api_key))
+
+
 @celery_app.task(name="hitl.expire_pending_actions")  # type: ignore[untyped-decorator]
 def expire_pending_actions() -> dict[str, int]:
     """Sweep confirmations whose window closed without a decision."""

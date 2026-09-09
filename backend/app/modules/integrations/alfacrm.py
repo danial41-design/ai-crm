@@ -11,9 +11,12 @@ import asyncio
 import ipaddress
 import re
 import socket
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time
 from time import monotonic
 from typing import Any
+from urllib.parse import urlencode
+from uuid import UUID
 
 import httpx
 from fastapi import HTTPException, status
@@ -23,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext
 from app.models import (
+    AlfaCRMImportJob,
     Company,
     Contact,
     ExternalImportRecord,
@@ -32,10 +36,14 @@ from app.models import (
     Pipeline,
     PipelineStage,
 )
-from app.modules.integrations.schemas import AlfaCRMImportRequest
+from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
+from app.modules.integrations.schemas import AlfaCRMImportJobOut, AlfaCRMImportRequest
 from app.shared.audit import add_audit
 
 PROVIDER = "alfacrm"
+RUNNING_STATUSES = {"QUEUED", "RUNNING"}
+ProgressCallback = Callable[[int, int, str, dict[str, int], list[str]], Awaitable[None]]
+PageCallback = Callable[[int, int | None], Awaitable[None]]
 _HOST = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 # Endpoints that can be read as ordinary paginated collections. Entities that
 # need a customer/group parameter are deliberately handled separately below.
@@ -50,7 +58,6 @@ _COLLECTION_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("lead-source", "lead-source/index"),
     ("pipeline", "pipeline/index"),
     ("lesson-type", "lesson-type/index"),
-    ("lesson-status", "lesson-status/index"),
     ("tariff", "tariff/index"),
     ("pay-account", "pay-account/index"),
     ("pay-type", "pay-type/index"),
@@ -69,8 +76,11 @@ _COLLECTION_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("sms-message", "sms-message"),
     ("mail-message", "mail-message"),
     ("phone-call", "phone-call"),
-    ("log", "log/index"),
 )
+# `log/index` is deliberately excluded from the operational import. It is a
+# high-volume AlfaCRM audit trail (including old file and post revisions), not
+# business data required by IFlowCRM. If archival history is ever needed, it
+# must be transferred by a separate, date-limited archive job.
 
 
 async def _public_hostname(hostname: str) -> str:
@@ -161,7 +171,13 @@ class AlfaClient:
                 "АльфаCRM не вернула токен. Проверьте e-mail, API-ключ и право v2api",
             )
 
-    async def all(self, path: str, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    async def all(
+        self,
+        path: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        on_page: PageCallback | None = None,
+    ) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         for page in range(500):
             data = await self._post(path, {**(filters or {}), "page": page, "pageSize": 500})
@@ -182,6 +198,8 @@ class AlfaClient:
             result.extend(item for item in items if isinstance(item, dict))
             raw_total = payload.get("total")
             total = int(raw_total) if raw_total is not None else None
+            if on_page is not None:
+                await on_page(page + 1, total)
             if (
                 not items
                 or (total is not None and len(result) >= total)
@@ -297,13 +315,44 @@ async def _collect(
     path: str,
     errors: list[str],
     filters: dict[str, Any] | None = None,
+    on_page: PageCallback | None = None,
 ) -> list[dict[str, Any]]:
     try:
-        return await client.all(f"{branch}/{path}", filters)
+        return await client.all(f"{branch}/{path}", filters, on_page=on_page)
     except (RuntimeError, HTTPException) as exc:
         message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
         errors.append(f"Филиал {branch}, {entity}: {message}")
         return []
+
+
+async def _collect_customer_communications(
+    client: AlfaClient,
+    branch: str,
+    customers: list[dict[str, Any]],
+    errors: list[str],
+) -> list[dict[str, Any]]:
+    """Read comments from every customer card in a branch.
+
+    AlfaCRM does not provide a branch-wide communication feed: its endpoint
+    requires both ``class=Customer`` and ``related_id``.  Calling it without
+    those parameters yields HTTP 400, while ``lesson-status/index`` simply
+    does not exist in v2api.
+    """
+    result: list[dict[str, Any]] = []
+    for customer in customers:
+        customer_id = _id(customer.get("id"))
+        if not customer_id:
+            continue
+        query = urlencode({"class": "Customer", "related_id": customer_id})
+        try:
+            _merge_items(
+                result,
+                await client.all(f"{branch}/communication/index?{query}"),
+            )
+        except (RuntimeError, HTTPException) as exc:
+            message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+            errors.append(f"Филиал {branch}, коммуникации клиента {customer_id}: {message}")
+    return result
 
 
 async def _commit_section(session: AsyncSession, errors: list[str], section: str) -> bool:
@@ -490,7 +539,11 @@ async def _project_lesson(
 
 
 async def import_alfacrm(
-    session: AsyncSession, actor: ActorContext, data: AlfaCRMImportRequest
+    session: AsyncSession,
+    actor: ActorContext,
+    data: AlfaCRMImportRequest,
+    *,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     actor.require("integrations.create")
     actor.require("contacts.create")
@@ -500,7 +553,21 @@ async def import_alfacrm(
     counts: dict[str, int] = {}
     errors: list[str] = []
     branches: list[dict[str, Any]] = []
+    completed = 0
+    total = 0
+
+    async def report(section: str) -> None:
+        if on_progress is not None:
+            await on_progress(completed, total, section, counts, errors)
+
+    async def checkpoint(section: str) -> None:
+        nonlocal completed
+        await _commit_section(session, errors, section)
+        completed += 1
+        await report(section)
+
     try:
+        await report("Подключаемся к АльфаCRM")
         await client.login()
         try:
             branches = await client.all("branch/index")
@@ -532,6 +599,10 @@ async def import_alfacrm(
                     "Очистите поле ID филиалов для импорта всех доступных филиалов "
                     "или проверьте права пользователя в АльфаCRM.",
                 )
+        # Every item below is committed independently, so this is an honest
+        # progress denominator even if a source endpoint later returns an error.
+        total = len(branches) * (len(_COLLECTION_ENDPOINTS) + 7)
+        await report("Готовим импорт")
         pipeline_pair = await _first_pipeline(session, actor.organization_id)
         counts["branch"] = len(branches)
         for branch_item in branches:
@@ -539,7 +610,7 @@ async def import_alfacrm(
             await _record(session, actor.organization_id, "branch", branch, branch_item)
             # A branch marker is useful even when a later AlphaCRM endpoint is
             # unavailable. Persist it before starting the heavier sections.
-            await _commit_section(session, errors, f"филиал {branch}")
+            await checkpoint(f"Филиал {branch}: данные филиала")
             collected: dict[str, list[dict[str, Any]]] = {}
 
             # A single request with these filters includes students, leads and
@@ -557,11 +628,16 @@ async def import_alfacrm(
             for item in customers:
                 record = await _record(session, actor.organization_id, "customer", branch, item)
                 await _project_customer(session, actor, branch, item, record, pipeline_pair)
-            await _commit_section(session, errors, f"филиал {branch}: клиенты")
+            await checkpoint(f"Филиал {branch}: клиенты")
 
             for entity, path in _COLLECTION_ENDPOINTS:
-                filters = {"removed": 1} if entity == "teacher" else None
-                items = await _collect(client, branch, entity, path, errors, filters)
+                if entity == "communication":
+                    items = await _collect_customer_communications(
+                        client, branch, customers, errors
+                    )
+                else:
+                    filters = {"removed": 1} if entity == "teacher" else None
+                    items = await _collect(client, branch, entity, path, errors, filters)
                 collected[entity] = items
                 counts[entity] = counts.get(entity, 0) + len(items)
                 for item in items:
@@ -569,7 +645,7 @@ async def import_alfacrm(
                 # Each API collection is an independent checkpoint. A timeout
                 # in a large history collection must not roll back customers,
                 # payments, lessons or the preceding dictionaries.
-                await _commit_section(session, errors, f"филиал {branch}: {entity}")
+                await checkpoint(f"Филиал {branch}: {entity}")
 
             # AlfaCRM defaults lesson/index to one status. Read every status
             # explicitly across the complete supported date range.
@@ -594,7 +670,7 @@ async def import_alfacrm(
             counts["lesson"] = counts.get("lesson", 0) + len(lessons)
             for item in lessons:
                 await _record(session, actor.organization_id, "lesson", branch, item)
-            await _commit_section(session, errors, f"филиал {branch}: уроки")
+            await checkpoint(f"Филиал {branch}: уроки")
 
             # Group membership has a mandatory group id.
             memberships: list[dict[str, Any]] = []
@@ -622,7 +698,7 @@ async def import_alfacrm(
             counts["cgi"] = counts.get("cgi", 0) + len(memberships)
             for item in memberships:
                 await _record(session, actor.organization_id, "cgi", branch, item)
-            await _commit_section(session, errors, f"филиал {branch}: состав групп")
+            await checkpoint(f"Филиал {branch}: состав групп")
 
             # Customer tariffs and bonus balances are card-scoped endpoints.
             tariffs: list[dict[str, Any]] = []
@@ -669,7 +745,7 @@ async def import_alfacrm(
                         counts["bonus"] = counts.get("bonus", 0) + 1
             collected["customer-tariff"] = tariffs
             counts["customer-tariff"] = counts.get("customer-tariff", 0) + len(tariffs)
-            await _commit_section(session, errors, f"филиал {branch}: тарифы и бонусы")
+            await checkpoint(f"Филиал {branch}: тарифы и бонусы")
 
             test_results = await _collect(
                 client,
@@ -690,7 +766,7 @@ async def import_alfacrm(
             counts["test-result"] = counts.get("test-result", 0) + len(test_results)
             for item in test_results:
                 await _record(session, actor.organization_id, "test-result", branch, item)
-            await _commit_section(session, errors, f"филиал {branch}: результаты тестов")
+            await checkpoint(f"Филиал {branch}: результаты тестов")
 
             dictionaries = {
                 entity: {
@@ -703,7 +779,7 @@ async def import_alfacrm(
             }
             for item in collected.get("lesson", []):
                 await _project_lesson(session, actor, branch, item, dictionaries)
-            await _commit_section(session, errors, f"филиал {branch}: календарь уроков")
+            await checkpoint(f"Филиал {branch}: календарь уроков")
     finally:
         await client.close()
 
@@ -750,3 +826,189 @@ async def import_alfacrm(
         "errors": errors,
         "imported_at": imported_at,
     }
+
+
+def _job_out(job: AlfaCRMImportJob) -> AlfaCRMImportJobOut:
+    total = max(job.progress_total, 0)
+    percent = min(100, int((job.progress_current / total) * 100)) if total else 0
+    if job.status in {"COMPLETED", "COMPLETED_WITH_WARNINGS"}:
+        percent = 100
+    return AlfaCRMImportJobOut(
+        id=str(job.id),
+        status=job.status,
+        progress_current=job.progress_current,
+        progress_total=total,
+        progress_percent=percent,
+        current_section=job.current_section,
+        branches=list(job.branches or []),
+        counts=dict(job.counts or {}),
+        errors=list(job.errors or []),
+        started_at=job.started_at.isoformat() if job.started_at else None,
+        finished_at=job.finished_at.isoformat() if job.finished_at else None,
+    )
+
+
+async def latest_alfacrm_import(
+    session: AsyncSession, actor: ActorContext
+) -> AlfaCRMImportJobOut | None:
+    actor.require("integrations.read")
+    job = await session.scalar(
+        select(AlfaCRMImportJob)
+        .where(AlfaCRMImportJob.organization_id == actor.organization_id)
+        .order_by(AlfaCRMImportJob.created_at.desc())
+    )
+    return _job_out(job) if job else None
+
+
+async def list_alfacrm_branches(
+    session: AsyncSession, actor: ActorContext
+) -> list[dict[str, str]]:
+    """Return the tenant's imported AlfaCRM branches for the global selector."""
+
+    actor.require("integrations.read")
+    rows = (
+        await session.execute(
+            select(ExternalImportRecord)
+            .where(
+                ExternalImportRecord.organization_id == actor.organization_id,
+                ExternalImportRecord.provider == PROVIDER,
+                ExternalImportRecord.entity_type == "branch",
+            )
+            .order_by(ExternalImportRecord.created_at)
+        )
+    ).scalars()
+    branches: dict[str, str] = {}
+    for row in rows:
+        source = row.data.get("source", {}) if isinstance(row.data, dict) else {}
+        name = source.get("name") if isinstance(source, dict) else None
+        branches[row.external_id] = str(name or f"Филиал {row.external_id}")
+    return [{"id": branch_id, "name": name} for branch_id, name in branches.items()]
+
+
+async def start_alfacrm_import(
+    session: AsyncSession, actor: ActorContext, data: AlfaCRMImportRequest
+) -> AlfaCRMImportJobOut:
+    """Queue a tenant import and immediately return durable progress state.
+
+    The API key deliberately never reaches the job row. It is held only in the
+    Celery broker message until the worker consumes it, allowing the browser to
+    navigate away (or sign out) without aborting the transfer.
+    """
+
+    actor.require("integrations.create")
+    active = await session.scalar(
+        select(AlfaCRMImportJob)
+        .where(
+            AlfaCRMImportJob.organization_id == actor.organization_id,
+            AlfaCRMImportJob.status.in_(RUNNING_STATUSES),
+        )
+        .order_by(AlfaCRMImportJob.created_at.desc())
+    )
+    if active is not None:
+        return _job_out(active)
+
+    job = AlfaCRMImportJob(
+        organization_id=actor.organization_id,
+        requested_by_membership_id=actor.membership_id,
+        hostname=data.hostname,
+        email=data.email,
+        branch_ids=[branch_id for branch_id in data.branch_ids if branch_id > 0],
+        status="QUEUED",
+        current_section="Ожидает свободного воркера",
+    )
+    session.add(job)
+    await session.commit()
+    await session.refresh(job)
+
+    try:
+        # Imported lazily to keep the HTTP application and Celery bootstrap free
+        # of an import cycle.
+        from app.worker import celery_app
+
+        task = celery_app.send_task(
+            "integrations.alfacrm_import",
+            args=[str(job.id), data.api_key.get_secret_value()],
+        )
+    except Exception as exc:
+        job.status = "FAILED"
+        job.current_section = "Не удалось поставить импорт в очередь"
+        job.errors = [f"Очередь импорта недоступна: {type(exc).__name__}"]
+        job.finished_at = datetime.now(UTC)
+        await session.commit()
+        return _job_out(job)
+
+    job.celery_task_id = task.id
+    await session.commit()
+    return _job_out(job)
+
+
+async def run_alfacrm_import_job(
+    session: AsyncSession, job_id: UUID, api_key: str
+) -> dict[str, Any]:
+    """Execute one queued job in a worker-owned database session."""
+
+    job = await session.get(AlfaCRMImportJob, job_id)
+    if job is None:
+        return {"status": "MISSING"}
+    if job.status not in RUNNING_STATUSES:
+        return {"status": job.status}
+
+    job.status = "RUNNING"
+    job.started_at = job.started_at or datetime.now(UTC)
+    job.current_section = "Подключаемся к АльфаCRM"
+    await session.commit()
+
+    async def update_progress(
+        current: int,
+        total: int,
+        section: str,
+        counts: dict[str, int],
+        errors: list[str],
+    ) -> None:
+        job.progress_current = current
+        job.progress_total = total
+        job.current_section = section
+        job.counts = dict(counts)
+        job.errors = list(errors)
+        await session.commit()
+
+    try:
+        actor = await resolve_principal(
+            session, job.organization_id, job.requested_by_membership_id
+        )
+        result = await import_alfacrm(
+            session,
+            actor,
+            AlfaCRMImportRequest(
+                hostname=job.hostname,
+                email=job.email,
+                api_key=api_key,
+                branch_ids=list(job.branch_ids or []),
+            ),
+            on_progress=update_progress,
+        )
+    except (HTTPException, PrincipalUnavailable) as exc:
+        message = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        job.status = "FAILED"
+        job.current_section = "Импорт остановлен"
+        job.errors = [*list(job.errors or []), str(message)]
+        job.finished_at = datetime.now(UTC)
+        await session.commit()
+        return {"status": job.status, "error": str(message)}
+    except Exception as exc:
+        job.status = "FAILED"
+        job.current_section = "Импорт остановлен из-за внутренней ошибки"
+        job.errors = [*list(job.errors or []), f"Внутренняя ошибка: {type(exc).__name__}"]
+        job.finished_at = datetime.now(UTC)
+        await session.commit()
+        raise
+
+    job.branches = list(result["branches"])
+    job.counts = dict(result["counts"])
+    job.errors = list(result["errors"])
+    job.progress_current = max(job.progress_current, job.progress_total)
+    job.status = "COMPLETED_WITH_WARNINGS" if job.errors else "COMPLETED"
+    job.current_section = "Импорт завершён"
+    job.finished_at = datetime.now(UTC)
+    await session.commit()
+    return {"status": job.status, "counts": job.counts, "errors": len(job.errors)}

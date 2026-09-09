@@ -436,6 +436,8 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
     state_id = state.id
     expected_due = as_utc(state.next_attempt_at)
     expected_incoming = as_utc(state.last_incoming_at) if state.last_incoming_at else None
+    phone_claim_entry = None
+    phone_claim_id: UUID | None = None
 
     try:
         integration, waha_config, api_key = await require_waha(session, organization_id)
@@ -473,6 +475,68 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
                     {"status": "deleted", "reason": "no_whatsapp_number"},
                 )
                 return TouchOutcome("skipped", "lead deleted: no WhatsApp-registered phone")
+
+            # A number may occur in more than one imported card.  A first
+            # contact belongs to the WhatsApp number, not to the source-card
+            # ID, so an earlier outbound message to another contact with the
+            # same canonical WhatsApp number blocks this duplicate.
+            prior_outbound = await session.scalar(
+                select(Message.id)
+                .join(Contact, Message.contact_id == Contact.id)
+                .where(
+                    Message.organization_id == organization_id,
+                    Message.direction == "OUT",
+                    Contact.organization_id == organization_id,
+                    Contact.whatsapp == selected_phone,
+                    Contact.id != contact.id,
+                )
+                .limit(1)
+            )
+            phone_claim = None
+            if prior_outbound is None:
+                phone_claim = await idempotency.claim(
+                    session,
+                    organization_id,
+                    f"first-touch-phone:{selected_phone}",
+                    JOB_NAME,
+                )
+
+            if prior_outbound is not None or phone_claim is None or not phone_claim.acquired:
+                lead.ai_paused = True
+                state.touch_status = touch_schedule.PAUSED
+                state.next_attempt_at = None
+                state.attention_required = True
+                state.attention_reason = "Дубль номера: первичное сообщение уже отправлено"
+                touch_schedule.record_event(
+                    session,
+                    state,
+                    "paused",
+                    reason=(
+                        "Дубль WhatsApp-номера: первичное сообщение уже отправлено "
+                        "другой карточке"
+                    ),
+                )
+                add_audit(
+                    session,
+                    actor,
+                    action="lead.autopilot_paused_duplicate_phone",
+                    entity_type="lead",
+                    entity_id=lead.id,
+                    old_values={"ai_paused": False},
+                    new_values={"ai_paused": True, "phone": selected_phone},
+                    reason="Защита от повторного первого касания на один WhatsApp-номер",
+                    source=SOURCE,
+                )
+                await session.commit()
+                await idempotency.succeed(
+                    session,
+                    claim.entry,
+                    {"status": "skipped", "reason": "duplicate_whatsapp_phone"},
+                )
+                return TouchOutcome("skipped", "duplicate WhatsApp phone")
+
+            phone_claim_entry = phone_claim.entry
+            phone_claim_id = phone_claim.entry.id if phone_claim.entry is not None else None
 
             old_values = {"phone": contact.phone, "whatsapp": contact.whatsapp}
             if contact.phone != selected_phone:
@@ -610,6 +674,8 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         # no AI provider yet) is retried on a later poll rather than blocked forever.
         await session.rollback()
         await idempotency.fail(session, claim_id, str(exc))
+        if phone_claim_id is not None:
+            await idempotency.fail(session, phone_claim_id, str(exc))
         failed_state = await session.get(LeadAutopilotState, state_id)
         if failed_state is not None:
             await touch_schedule.record_failure(session, failed_state, str(exc))
@@ -646,6 +712,12 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
         source=SOURCE,
     )
     await idempotency.succeed(session, claim.entry, {"status": outcome_status})
+    if phone_claim_entry is not None:
+        await idempotency.succeed(
+            session,
+            phone_claim_entry,
+            {"status": outcome_status, "lead_id": str(lead.id)},
+        )
     return TouchOutcome(outcome_status)
 
 

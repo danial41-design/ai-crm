@@ -3,6 +3,7 @@
 import { CalendarDays, ChevronLeft, ChevronRight, List, Loader2, Pencil, Plus, Trash2, Users, UsersRound } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Panel } from "@/components/ui/panel";
+import { useOrganizationBranch } from "@/components/layout/branch-context";
 import { api } from "@/lib/api";
 import type { Lesson } from "@/lib/contracts";
 
@@ -30,9 +31,10 @@ export function LessonsWorkspace() {
   const [anchor, setAnchor] = useState(() => new Date()); const [view, setView] = useState<View>("week"); const [tab, setTab] = useState<"calendar" | "list">("calendar");
   const [items, setItems] = useState<Lesson[]>([]); const [status, setStatus] = useState("ALL"); const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [edit, setEdit] = useState<Lesson | "new" | null>(null);
+  const { selectedBranchId } = useOrganizationBranch();
   const [start, end] = useMemo(() => limits(anchor, view), [anchor, view]);
   const days = useMemo(() => Array.from({ length: Math.round((end.getTime() - start.getTime()) / 86400000) + 1 }, (_, i) => addDays(start, i)), [end, start]);
-  const load = useCallback(async () => { setLoading(true); try { setItems(await api<Lesson[]>(`/lessons?date_from=${iso(start)}&date_to=${iso(end)}`)); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить уроки."); } finally { setLoading(false); } }, [end, start]);
+  const load = useCallback(async () => { setLoading(true); try { const branch = selectedBranchId ? `&branch_id=${encodeURIComponent(selectedBranchId)}` : ""; setItems(await api<Lesson[]>(`/lessons?date_from=${iso(start)}&date_to=${iso(end)}${branch}`)); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить уроки."); } finally { setLoading(false); } }, [end, selectedBranchId, start]);
   useEffect(() => { void load(); }, [load]);
   const shown = useMemo(() => items.filter((item) => (status === "ALL" || item.status === status) && (!query || [item.name, item.topic, item.subject_name, item.room_name, names(item.teacher_names), names(item.group_names), names(item.customer_names)].join(" ").toLowerCase().includes(query.toLowerCase()))), [items, query, status]);
   const move = (n: number) => setAnchor(addDays(anchor, n * (view === "month" ? 30 : view === "week" ? 7 : 1)));

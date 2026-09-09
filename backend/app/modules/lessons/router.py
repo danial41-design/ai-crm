@@ -12,11 +12,15 @@ router = APIRouter(prefix="/lessons", tags=["lessons"])
 
 @router.get("")
 async def list_route(
-    actor: ActorDep, session: SessionDep, date_from: date | None = None, date_to: date | None = None
+    actor: ActorDep,
+    session: SessionDep,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    branch_id: str | None = None,
 ):
     start = date_from or date.today() - timedelta(days=7)
     end = date_to or date.today() + timedelta(days=30)
-    return await list_lessons(session, actor, start, end)
+    return await list_lessons(session, actor, start, end, branch_id=branch_id)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

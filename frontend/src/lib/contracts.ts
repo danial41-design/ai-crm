@@ -47,6 +47,7 @@ export type OrganizationSummary = {
   timezone: string;
   currency: string;
   business_type: string;
+  workspace_profile: "IFLOW" | "ALFA" | "HYBRID";
 };
 
 /** GET /organizations/current/members. Requires `users.read`; a role without it
@@ -379,6 +380,22 @@ export type AlfaCRMImportResult = {
   errors: string[];
   imported_at: string;
 };
+
+export type AlfaCRMImportJob = {
+  id: string;
+  status: "QUEUED" | "RUNNING" | "COMPLETED" | "COMPLETED_WITH_WARNINGS" | "FAILED";
+  progress_current: number;
+  progress_total: number;
+  progress_percent: number;
+  current_section: string | null;
+  branches: Array<{ id: number | string; name: string }>;
+  counts: Record<string, number>;
+  errors: string[];
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+export type OrganizationBranch = { id: string; name: string };
 
 export type EducationRecord = {
   id: string;

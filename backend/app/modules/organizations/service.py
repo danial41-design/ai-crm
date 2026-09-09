@@ -11,8 +11,11 @@ from app.models import Organization
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
     OrganizationUpdate,
+    WorkspaceProfile,
     read_autopilot_settings,
+    read_workspace_profile,
     write_autopilot_settings,
+    write_workspace_profile,
 )
 from app.shared.audit import add_audit
 from app.shared.time import as_utc, utcnow
@@ -107,6 +110,46 @@ async def update_current(
     return serialize_current(organization)
 
 
+async def update_workspace_profile(
+    session: AsyncSession,
+    actor: ActorContext,
+    profile: WorkspaceProfile,
+) -> dict[str, Any]:
+    """Select the IFlow, Alfa, or combined product surface for one tenant."""
+    actor.require("organization.update")
+    organization = await session.get(Organization, actor.organization_id)
+    if organization is None:
+        raise ValueError("organization not found")
+    before = read_workspace_profile(organization.settings)
+    next_settings = write_workspace_profile(organization.settings, profile)
+    if profile == "ALFA":
+        # The Alfa-only product surface is deliberately manager-operated. Do
+        # this server-side as well as hiding IFlow controls in the UI: a stale
+        # Celery job must never continue an autonomous outreach after a tenant
+        # switches to the manual AlfaCRM workflow.
+        autopilot = read_autopilot_settings(next_settings)
+        if autopilot.ai_enabled:
+            next_settings = write_autopilot_settings(
+                next_settings, autopilot.model_copy(update={"ai_enabled": False})
+            )
+    organization.settings = next_settings
+    add_audit(
+        session,
+        actor,
+        action="organization.workspace_profile_update",
+        entity_type="organization",
+        entity_id=organization.id,
+        old_values={"workspace_profile": before},
+        new_values={
+            "workspace_profile": profile,
+            "ai_enabled": read_autopilot_settings(next_settings).ai_enabled,
+        },
+        reason="Workspace product profile changed",
+    )
+    await session.commit()
+    return serialize_current(organization)
+
+
 def in_active_hours(active_hours: tuple[int, int] | None, timezone_name: str) -> bool:
     """True when it is currently within the organization's initiative window.
 
@@ -170,4 +213,5 @@ def serialize_current(organization: Organization) -> dict[str, Any]:
         "business_type": organization.business_type,
         "ai_sender_name": autopilot.sender_name,
         "autopilot": autopilot.model_dump(mode="json"),
+        "workspace_profile": read_workspace_profile(organization.settings),
     }

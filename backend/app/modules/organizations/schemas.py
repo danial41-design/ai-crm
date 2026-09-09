@@ -9,11 +9,25 @@ is exactly one of these per tenant, and it changes by hand, not by migration.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SETTINGS_KEY = "autopilot"
+WORKSPACE_PROFILE_KEY = "workspace_profile"
+WorkspaceProfile = Literal["IFLOW", "ALFA", "HYBRID"]
+
+
+class WorkspaceProfileUpdate(BaseModel):
+    """Controls which product surface an organization works in.
+
+    The profile changes navigation and analytics scope only; it never deletes
+    operational records or turns AI on by itself.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: WorkspaceProfile
 
 
 class AutopilotOrgSettings(BaseModel):
@@ -137,3 +151,22 @@ def write_autopilot_settings(
     callers must assign it back (``organization.settings = ...``) rather than
     mutate in place, so SQLAlchemy actually sees the column changed."""
     return {**(organization_settings or {}), SETTINGS_KEY: config.model_dump(mode="json")}
+
+
+def read_workspace_profile(
+    organization_settings: dict[str, Any] | None,
+) -> WorkspaceProfile:
+    """Read a stable product profile while keeping pre-profile tenants usable."""
+    value = (organization_settings or {}).get(WORKSPACE_PROFILE_KEY)
+    if value in {"IFLOW", "ALFA", "HYBRID"}:
+        return value
+    # Existing tenants already expose a combined navigation. Preserve that
+    # behaviour until their owner intentionally selects a narrower profile.
+    return "HYBRID"
+
+
+def write_workspace_profile(
+    organization_settings: dict[str, Any] | None,
+    profile: WorkspaceProfile,
+) -> dict[str, Any]:
+    return {**(organization_settings or {}), WORKSPACE_PROFILE_KEY: profile}

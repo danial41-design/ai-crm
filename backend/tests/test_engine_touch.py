@@ -361,6 +361,58 @@ async def test_run_touch_writes_first_to_a_brand_new_lead(
 
 
 @pytest.mark.asyncio
+async def test_first_contact_pauses_a_second_card_with_the_same_whatsapp_number(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Imported duplicates must never send two cold messages to one WhatsApp chat."""
+    await fixture.connect_waha(monkeypatch)
+    pipeline, stage1, _stage2 = await fixture.add_pipeline(TOUCH_STAGE)
+    _first_contact, first_lead = await fixture.add_lead(pipeline, stage1)
+    second_contact = Contact(
+        organization_id=fixture.organization.id,
+        first_name="Другая карточка",
+        # Different stored string satisfies the contact constraint, while its
+        # first candidate is the number already used by the first card.
+        phone="+77010000001,+77010000002",
+    )
+    fixture.session.add(second_contact)
+    await fixture.session.flush()
+    second_lead = Lead(
+        organization_id=fixture.organization.id,
+        contact_id=second_contact.id,
+        pipeline_id=pipeline.id,
+        stage_id=stage1.id,
+        title="Другая карточка",
+        status="OPEN",
+        custom_data={},
+    )
+    fixture.session.add(second_lead)
+    await fixture.session.commit()
+
+    sent = stub_send(monkeypatch)
+    calls = stub_touch_draft(monkeypatch, "Первое сообщение")
+
+    first = await touch_module.run_touch(
+        fixture.session, fixture.organization.id, first_lead.id
+    )
+    duplicate = await touch_module.run_touch(
+        fixture.session, fixture.organization.id, second_lead.id
+    )
+
+    assert first.status == "sent"
+    assert duplicate == touch_module.TouchOutcome("skipped", "duplicate WhatsApp phone")
+    assert sent == ["Первое сообщение"]
+    assert len(calls) == 1
+    await fixture.session.refresh(second_lead)
+    assert second_lead.ai_paused is True
+    state = await fixture.session.scalar(
+        select(LeadAutopilotState).where(LeadAutopilotState.lead_id == second_lead.id)
+    )
+    assert state is not None
+    assert state.touch_status == touch_schedule.PAUSED
+
+
+@pytest.mark.asyncio
 async def test_first_contact_does_not_wait_for_delay_hours(
     fixture: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

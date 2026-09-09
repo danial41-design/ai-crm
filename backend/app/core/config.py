@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     #: background worker, this one runs inline on a client's incoming message.
     openai_transcription_model: str = "whisper-1"
     cors_origins: str = "http://localhost:3000"
+    #: Comma-separated allow-list for the operator console. This is intentionally
+    #: separate from tenant roles: an OWNER of one customer organization must not
+    #: gain access to every organization in IFlowCRM.
+    platform_admin_emails: str = ""
     hitl_ttl_seconds: int = 900
     ai_clarification_ttl_seconds: int = 1800
     ai_min_confidence: float = 0.55
@@ -117,6 +121,12 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def platform_admin_email_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip().lower() for item in self.platform_admin_emails.split(",") if item.strip()
+        )
 
 
 @lru_cache

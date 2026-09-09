@@ -1,14 +1,23 @@
 "use client";
 
+import { useEffect } from "react";
 import { Moon, Sun } from "lucide-react";
 
 /**
- * Deliberately stateless. The theme lives on `<html data-theme>`, stamped by the
- * bootstrap script before first paint; both icons are rendered and CSS reveals
- * the right one. Mirroring that attribute into React state would only buy a
- * hydration mismatch and a cascading render.
+ * The saved preference is read only after hydration. Next 16 no longer permits
+ * executable script tags from a React layout, and rendering an identical light
+ * fallback on the server prevents a server/client tree mismatch.
  */
 export function ThemeToggle() {
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("onaicode_theme");
+      document.documentElement.dataset.theme = saved === "dark" ? "dark" : "light";
+    } catch {
+      document.documentElement.dataset.theme = "light";
+    }
+  }, []);
+
   function toggle() {
     const root = document.documentElement;
     const next = root.dataset.theme === "light" ? "dark" : "light";

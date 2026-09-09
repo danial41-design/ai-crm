@@ -38,20 +38,25 @@ async def list_lessons(
     actor: ActorContext,
     date_from: date,
     date_to: date,
+    *,
+    branch_id: str | None = None,
 ) -> list[dict[str, Any]]:
     actor.require("calendar.read")
     if (date_to - date_from).days > 93:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "Период не может быть больше 93 дней"
         )
+    conditions = [
+        Lesson.organization_id == actor.organization_id,
+        Lesson.lesson_date >= date_from,
+        Lesson.lesson_date <= date_to,
+    ]
+    if branch_id:
+        conditions.append(Lesson.branch_external_id == branch_id)
     rows = (
         await session.execute(
             select(Lesson)
-            .where(
-                Lesson.organization_id == actor.organization_id,
-                Lesson.lesson_date >= date_from,
-                Lesson.lesson_date <= date_to,
-            )
+            .where(*conditions)
             .order_by(Lesson.lesson_date, Lesson.time_from, Lesson.name)
         )
     ).scalars()

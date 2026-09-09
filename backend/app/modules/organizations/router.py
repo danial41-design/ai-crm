@@ -6,7 +6,10 @@ from sqlalchemy import select
 from app.api.deps import ActorDep, SessionDep
 from app.models import Organization
 from app.modules.memberships.service import list_memberships
-from app.modules.organizations.schemas import AutopilotOrgSettings, OrganizationUpdate
+from app.modules.organizations.schemas import (
+    AutopilotOrgSettings,
+    OrganizationUpdate,
+)
 from app.modules.organizations.service import (
     serialize_current,
     update_autopilot_settings,
@@ -50,3 +53,4 @@ async def update_current_organization(
     data: OrganizationUpdate, actor: ActorDep, session: SessionDep
 ) -> dict[str, Any]:
     return await update_current(session, actor, data)
+

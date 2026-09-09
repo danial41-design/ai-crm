@@ -66,3 +66,19 @@ class AlfaCRMImportResult(BaseModel):
     counts: dict[str, int]
     errors: list[str]
     imported_at: str
+
+
+class AlfaCRMImportJobOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    status: str
+    progress_current: int
+    progress_total: int
+    progress_percent: int
+    current_section: str | None
+    branches: list[dict]
+    counts: dict[str, int]
+    errors: list[str]
+    started_at: str | None
+    finished_at: str | None

@@ -35,6 +35,8 @@ export type WorkspaceRoute = {
   soon?: string;
 };
 
+export type WorkspaceProfile = "IFLOW" | "ALFA" | "HYBRID";
+
 /**
  * The workspace rail.
  *
@@ -48,14 +50,46 @@ export type WorkspaceRoute = {
  * `Лиды` is not a second database. It is the same lead records as `Клиенты`,
  * opened on the funnel view instead of the list — one entity, two shapes.
  */
-export const WORKSPACE_NAV: readonly WorkspaceRoute[] = [
+const IFLOW_NAV: readonly WorkspaceRoute[] = [
+  {
+    key: "leads",
+    label: "Лиды",
+    icon: Target,
+    href: "/leads",
+    description: "Воронка привлечения, касания ИИ и работа менеджера.",
+  },
+  {
+    key: "messages",
+    label: "Сообщения",
+    icon: MessageSquare,
+    href: "/messages",
+    description: "Единый центр диалогов по всем каналам.",
+    badge: "messages",
+  },
+  {
+    key: "analytics",
+    label: "Аналитика",
+    icon: BarChart3,
+    href: "/analytics",
+    description: "Лиды, сообщения и результат работы касатора.",
+  },
+  {
+    key: "settings",
+    label: "Настройки",
+    icon: ShieldCheck,
+    href: "/settings",
+    description: "Компания, доступы, интеграции и автоматизации.",
+  },
+];
+
+const ALFA_NAV: readonly WorkspaceRoute[] = [
   { key: "ai", label: "ИИ", icon: Sparkles, action: "ai" },
   {
     key: "analytics",
     label: "Аналитика",
     icon: BarChart3,
     href: "/analytics",
-    description: "Метрики воронки за выбранный период.",
+    description: "Операционные отчёты по клиентам, урокам и финансам.",
   },
   {
     key: "lessons",
@@ -70,15 +104,7 @@ export const WORKSPACE_NAV: readonly WorkspaceRoute[] = [
     label: "Клиенты",
     icon: Users,
     href: "/clients",
-    description: "Воронка продаж и работа AI по клиентам.",
-  },
-  {
-    key: "messages",
-    label: "Сообщения",
-    icon: MessageSquare,
-    href: "/messages",
-    description: "Единый центр диалогов по всем каналам.",
-    badge: "messages",
+    description: "Действующие клиенты, обучение, оплаты и история работы.",
   },
   { key: "groups", label: "Группы", icon: UsersRound, href: "/groups", description: "Учебные группы, состав и расписание." },
   { key: "teachers", label: "Педагоги", icon: GraduationCap, href: "/teachers", description: "Педагоги, предметы и рабочая нагрузка." },
@@ -89,14 +115,14 @@ export const WORKSPACE_NAV: readonly WorkspaceRoute[] = [
     label: "Лиды",
     icon: Target,
     href: "/leads",
-    description: "Те же карточки клиентов на канбан-воронке.",
+    description: "Ручная воронка, карточки лидов и перевод в клиента.",
   },
   { key: "companies", label: "Юр. лица", icon: Building2, href: "/companies", description: "Организации, филиалы и реквизиты." },
   { key: "informer", label: "Информер", icon: Bell, href: "/informer", description: "Коммуникации и история изменений." },
   { key: "directories", label: "Справочники", icon: SlidersHorizontal, href: "/directories", description: "Предметы, аудитории, статусы и источники." },
   {
     key: "settings",
-    label: "Доступ в CRM",
+    label: "Настройки",
     icon: ShieldCheck,
     href: "/settings",
     description: "Компания, доступы, интеграции и автоматизации.",
@@ -104,9 +130,36 @@ export const WORKSPACE_NAV: readonly WorkspaceRoute[] = [
   { key: "club", label: "Бизнес клуб «Лидеры образования»", icon: Star, soon: "скоро" },
 ];
 
+const HYBRID_NAV: readonly WorkspaceRoute[] = [
+  ...ALFA_NAV.slice(0, 5),
+  {
+    key: "messages",
+    label: "Сообщения",
+    icon: MessageSquare,
+    href: "/messages",
+    description: "Переписки AlfaCRM, менеджеров и AI в одном месте.",
+    badge: "messages",
+  },
+  ...ALFA_NAV.slice(5),
+];
+
+/** Navigation is a product profile, not a role trick. The backend persists the
+ * profile per organization and all views continue to enforce permissions. */
+export function workspaceNav(profile: WorkspaceProfile): readonly WorkspaceRoute[] {
+  if (profile === "IFLOW") return IFLOW_NAV;
+  if (profile === "ALFA") return ALFA_NAV;
+  return HYBRID_NAV;
+}
+
+/** Kept for consumers that render without an organization profile. */
+export const WORKSPACE_NAV = HYBRID_NAV;
+
 /** Longest match wins, so `/leads` never resolves to the `/` prefix of another. */
-export function routeFor(pathname: string): WorkspaceRoute | undefined {
-  return [...WORKSPACE_NAV]
+export function routeFor(
+  pathname: string,
+  profile: WorkspaceProfile = "HYBRID",
+): WorkspaceRoute | undefined {
+  return [...workspaceNav(profile)]
     .filter((route) => route.href && pathname.startsWith(route.href))
     .sort((a, b) => b.href!.length - a.href!.length)[0];
 }
