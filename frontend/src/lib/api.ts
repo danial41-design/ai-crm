@@ -9,18 +9,22 @@ export function apiOrigin(): string {
   }
 }
 
-export function getToken() { return typeof window === "undefined" ? null : localStorage.getItem("crm_token"); }
+export function getToken() { return typeof window === "undefined" ? null : localStorage.getItem("crm_token") ?? sessionStorage.getItem("crm_token"); }
 
 function getRefreshToken(): string | null {
-  return typeof window === "undefined" ? null : localStorage.getItem("crm_refresh_token");
+  return typeof window === "undefined" ? null : localStorage.getItem("crm_refresh_token") ?? sessionStorage.getItem("crm_refresh_token");
 }
 
 export type AuthTokens = { access_token: string; refresh_token: string };
 
-export function storeTokens(tokens: AuthTokens): void {
+export function storeTokens(tokens: AuthTokens, persistent = true): void {
   if (typeof window !== "undefined") {
-    localStorage.setItem("crm_token", tokens.access_token);
-    localStorage.setItem("crm_refresh_token", tokens.refresh_token);
+    const target = persistent ? localStorage : sessionStorage;
+    const stale = persistent ? sessionStorage : localStorage;
+    stale.removeItem("crm_token");
+    stale.removeItem("crm_refresh_token");
+    target.setItem("crm_token", tokens.access_token);
+    target.setItem("crm_refresh_token", tokens.refresh_token);
   }
 }
 
@@ -28,6 +32,8 @@ export function clearToken(): void {
   if (typeof window !== "undefined") {
     localStorage.removeItem("crm_token");
     localStorage.removeItem("crm_refresh_token");
+    sessionStorage.removeItem("crm_token");
+    sessionStorage.removeItem("crm_refresh_token");
   }
 }
 

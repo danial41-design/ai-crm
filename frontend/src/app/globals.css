@@ -19,7 +19,7 @@ button,input,textarea,select { font:inherit; }
 .input:focus { border-color:#101315;box-shadow:0 0 0 3px #c9ff4755; }
 
 /* ==========================================================================
-   onAIcode workspace theme.
+   IFlowCRM workspace theme.
 
    Ported from the clients-cco design system. Light is declared on :root so a
    render that never reaches the bootstrap script is still readable; the script
