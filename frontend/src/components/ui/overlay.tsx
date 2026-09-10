@@ -31,7 +31,10 @@ function useBodyLock(active: boolean): void {
 }
 
 /** Keeps Tab inside `ref` and hands focus back to whatever had it before. */
-function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: boolean): void {
+function useFocusTrap(
+  ref: React.RefObject<HTMLElement | null>,
+  active: boolean,
+): void {
   useEffect(() => {
     if (!active) return;
     const container = ref.current;
@@ -45,7 +48,9 @@ function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: boolean)
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Tab") return;
-      const items = Array.from(container!.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      const items = Array.from(
+        container!.querySelectorAll<HTMLElement>(FOCUSABLE),
+      ).filter(
         (item) => item.offsetParent !== null || item === document.activeElement,
       );
       if (items.length === 0) {
@@ -147,11 +152,17 @@ export function Sheet({
             className="absolute inset-x-0 top-2 mx-auto h-1 w-9 rounded-full bg-line-strong sm:hidden"
           />
           <div className="min-w-0 flex-1 pt-1 sm:pt-0">
-            <h2 id={`${id}-t`} className="truncate text-[17px] font-semibold tracking-[-.01em] text-heading">
+            <h2
+              id={`${id}-t`}
+              className="truncate text-[17px] font-semibold tracking-[-.01em] text-heading"
+            >
               {title}
             </h2>
             {subtitle && (
-              <p id={`${id}-d`} className="mt-0.5 text-[12.5px] leading-snug text-muted">
+              <p
+                id={`${id}-d`}
+                className="mt-0.5 text-[12.5px] leading-snug text-muted"
+              >
                 {subtitle}
               </p>
             )}
@@ -163,13 +174,25 @@ export function Sheet({
             aria-label="Закрыть"
             className="-mr-1.5 -mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-panel-hover hover:text-fg"
           >
-            <svg viewBox="0 0 20 20" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+            <svg
+              viewBox="0 0 20 20"
+              className="h-[18px] w-[18px]"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
               <path d="m6 6 8 8M14 6l-8 8" />
             </svg>
           </button>
         </header>
 
-        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${bodyClassName}`}>{children}</div>
+        <div
+          className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${bodyClassName}`}
+        >
+          {children}
+        </div>
 
         {footer && (
           <footer className="ap-safe-b flex shrink-0 items-center justify-end gap-2 border-t border-line bg-panel px-5 py-3.5">
@@ -214,7 +237,11 @@ export function Drawer({
   }, [onClose]);
 
   return (
-    <div className="ap-fade fixed inset-0 z-[85] bg-scrim md:hidden" role="presentation" onClick={onClose}>
+    <div
+      className="ap-fade fixed inset-0 z-[85] bg-scrim md:hidden"
+      role="presentation"
+      onClick={onClose}
+    >
       <aside
         ref={ref}
         role="dialog"
@@ -231,7 +258,11 @@ export function Drawer({
 }
 
 type PopoverProps = {
-  trigger: (props: { open: boolean; onClick: () => void; ref: React.Ref<HTMLButtonElement> }) => React.ReactNode;
+  trigger: (props: {
+    open: boolean;
+    onClick: () => void;
+    ref: React.Ref<HTMLButtonElement>;
+  }) => React.ReactNode;
   align?: "start" | "end";
   /** Below `sm`, dock to the bottom of the screen instead of floating. A filter
    *  panel is unusable as a 320px popover on a phone. */
@@ -242,7 +273,13 @@ type PopoverProps = {
 };
 
 /** Where an open panel sits, measured from the trigger when it opens. */
-type Anchor = { top: number; bottom: number; left: number; right: number; docked: boolean };
+type Anchor = {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  docked: boolean;
+};
 
 /** Enough room for a short menu; below this the panel opens upwards instead. */
 const MIN_ROOM = 220;
@@ -261,7 +298,14 @@ const EDGE = 8;
  * portalled panel is measured against the viewport and belongs to no scroll
  * container, so neither can happen.
  */
-export function Popover({ trigger, align = "start", dock = false, label, className = "", children }: PopoverProps) {
+export function Popover({
+  trigger,
+  align = "start",
+  dock = false,
+  label,
+  className = "",
+  children,
+}: PopoverProps) {
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -285,7 +329,8 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
   // Focus goes back to the trigger on close — in an effect, so `close` itself
   // stays a plain state setter that can be handed to children during render.
   useEffect(() => {
-    if (wasOpen.current && !open) button.current?.focus({ preventScroll: true });
+    if (wasOpen.current && !open)
+      button.current?.focus({ preventScroll: true });
     wasOpen.current = open;
   }, [open]);
 
@@ -293,7 +338,8 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
     if (!open) return;
     function onDown(event: PointerEvent) {
       const target = event.target as Node;
-      if (!panel.current?.contains(target) && !button.current?.contains(target)) setAnchor(null);
+      if (!panel.current?.contains(target) && !button.current?.contains(target))
+        setAnchor(null);
     }
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -321,7 +367,10 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
   // Move focus in only after the panel exists, so keyboard users land inside it
   // rather than continuing past the trigger.
   useEffect(() => {
-    if (open) panel.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
+    if (open)
+      panel.current
+        ?.querySelector<HTMLElement>(FOCUSABLE)
+        ?.focus({ preventScroll: true });
   }, [open]);
 
   let style: React.CSSProperties = {};
@@ -331,19 +380,30 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
     style = {
       position: "fixed",
       maxHeight: (flip ? anchor.top : below) - GAP - EDGE,
-      ...(flip ? { bottom: window.innerHeight - anchor.top + GAP } : { top: anchor.bottom + GAP }),
+      ...(flip
+        ? { bottom: window.innerHeight - anchor.top + GAP }
+        : { top: anchor.bottom + GAP }),
       // Pinned to whichever edge the caller asked for, then clamped so a trigger
       // near the window edge cannot push the panel off it.
       ...(align === "end"
         ? { right: Math.max(EDGE, window.innerWidth - anchor.right) }
-        : { left: Math.max(EDGE, Math.min(anchor.left, window.innerWidth - EDGE)) }),
+        : {
+            left: Math.max(
+              EDGE,
+              Math.min(anchor.left, window.innerWidth - EDGE),
+            ),
+          }),
       ["--ap-origin" as string]: `${flip ? "bottom" : "top"} ${align === "end" ? "right" : "left"}`,
     };
   }
 
   return (
     <>
-      {trigger({ open, onClick: () => setAnchor((current) => (current ? null : measure())), ref: button })}
+      {trigger({
+        open,
+        onClick: () => setAnchor((current) => (current ? null : measure())),
+        ref: button,
+      })}
       {anchor !== null &&
         createPortal(
           <div
@@ -351,10 +411,12 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
             role="dialog"
             aria-label={label}
             style={style}
-            className={`ap-pop z-[75] flex flex-col overflow-hidden rounded-[14px] border border-line bg-panel shadow-pop
-                        ${anchor.docked
-                          ? "ap-sheet fixed inset-x-0 bottom-0 z-[80] max-h-[85dvh] rounded-b-none rounded-t-[20px]"
-                          : ""} ${className}`}
+            className={`ap-pop z-[90] flex flex-col overflow-hidden rounded-[14px] border border-line bg-panel shadow-pop
+                        ${
+                          anchor.docked
+                            ? "ap-sheet fixed inset-x-0 bottom-0 z-[90] max-h-[85dvh] rounded-b-none rounded-t-[20px]"
+                            : ""
+                        } ${className}`}
           >
             {children(close)}
           </div>,
@@ -388,14 +450,23 @@ export function Menu({
   trigger: PopoverProps["trigger"];
 }) {
   return (
-    <Popover trigger={trigger} align={align} label={label} className="w-[248px] p-1.5">
+    <Popover
+      trigger={trigger}
+      align={align}
+      label={label}
+      className="w-[248px] p-1.5"
+    >
       {(close) => (
         // Scrolls inside the panel: `maxHeight` is set from the room below the
         // trigger, so a long menu near the bottom of the window still opens.
         <ul className="flex min-h-0 flex-col overflow-y-auto overscroll-contain">
           {items.map((item, index) =>
             item === "separator" ? (
-              <li key={`sep-${index}`} aria-hidden="true" className="my-1.5 h-px bg-line" />
+              <li
+                key={`sep-${index}`}
+                aria-hidden="true"
+                className="my-1.5 h-px bg-line"
+              />
             ) : (
               <li key={item.label}>
                 <button
@@ -409,9 +480,15 @@ export function Menu({
                               transition-colors disabled:cursor-not-allowed disabled:opacity-40
                               ${item.danger ? "text-danger enabled:hover:bg-danger-soft" : "text-fg enabled:hover:bg-selected"}`}
                 >
-                  {item.icon && <span className="shrink-0 text-muted">{item.icon}</span>}
+                  {item.icon && (
+                    <span className="shrink-0 text-muted">{item.icon}</span>
+                  )}
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  {item.hint && <span className="shrink-0 text-[11px] text-faint">{item.hint}</span>}
+                  {item.hint && (
+                    <span className="shrink-0 text-[11px] text-faint">
+                      {item.hint}
+                    </span>
+                  )}
                 </button>
               </li>
             ),

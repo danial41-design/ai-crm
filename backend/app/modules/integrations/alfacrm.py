@@ -39,6 +39,7 @@ from app.models import (
 from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
 from app.modules.finance.service import project_alfacrm_record
 from app.modules.integrations.schemas import AlfaCRMImportJobOut, AlfaCRMImportRequest
+from app.modules.passes.service import project_alfacrm_record as project_alfacrm_pass_record
 from app.modules.teachers.models import Teacher, TeacherContact
 from app.shared.audit import add_audit
 
@@ -743,13 +744,25 @@ async def import_alfacrm(
                         client, branch, customers, errors
                     )
                 else:
-                    filters = {"removed": 1} if entity == "teacher" else None
+                    # AlfaCRM returns active groups by default. A school can have
+                    # all of its historical groups archived, which otherwise makes
+                    # a successful import look like it found no groups at all.
+                    # `removed: 1` is AlfaCRM's documented "all groups" mode.
+                    filters = {"removed": 1} if entity in {"teacher", "group"} else None
                     items = await _collect(client, branch, entity, path, errors, filters)
                 collected[entity] = items
                 counts[entity] = counts.get(entity, 0) + len(items)
                 for item in items:
                     await _record(session, actor.organization_id, entity, branch, item)
                     await project_alfacrm_record(
+                        session,
+                        actor.organization_id,
+                        entity,
+                        branch,
+                        _id(item.get("id")),
+                        item,
+                    )
+                    await project_alfacrm_pass_record(
                         session,
                         actor.organization_id,
                         entity,

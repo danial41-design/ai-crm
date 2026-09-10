@@ -511,6 +511,43 @@ export type FinanceSummary = {
   payments: number;
 };
 
+export type PassKind = "SUBSCRIPTION" | "TARIFF";
+
+export type PassRecord = {
+  id: string;
+  kind: PassKind;
+  source: "IFLOW" | "ALFACRM";
+  external_id: string | null;
+  branch_external_id: string | null;
+  name: string;
+  customer_external_id: string | null;
+  customer_name: string | null;
+  tariff_external_id: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  price: string | null;
+  lesson_limit: number | null;
+  lessons_used: number;
+  balance: string | null;
+  status: string;
+  note: string | null;
+  payload: Record<string, unknown>;
+};
+
+export type PassPage = {
+  items: PassRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+
+export type PassSummary = {
+  active: number;
+  expiring: number;
+  expired: number;
+  total: number;
+};
+
 /** One uploaded company material. `text_length` stands in for the extraction itself:
  *  returning every material's full text on a list request would be megabytes. */
 export type KnowledgeAsset = {

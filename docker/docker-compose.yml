@@ -35,7 +35,7 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://crm:crm@postgres:5432/crm}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       KNOWLEDGE_STORAGE_DIR: /var/lib/crm/knowledge
       WAHA_BASE_URL: ${WAHA_BASE_URL:-http://waha:3000}
       BACKEND_INTERNAL_URL: http://backend:8000
@@ -118,6 +118,11 @@ services:
     env_file: ../.env
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+      # Windows bind mounts do not reliably emit file-change events into Linux
+      # containers. Polling keeps the dev bundle aligned with the source users
+      # edit on the host, instead of serving an earlier client bundle.
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
     depends_on:
       backend: {condition: service_healthy}
     volumes:
@@ -130,7 +135,9 @@ services:
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:3000/"]
       interval: 15s
-      timeout: 5s
+      # The initial App Router compile may exceed five seconds on a Windows
+      # bind mount even though the frontend is healthy a moment later.
+      timeout: 20s
       retries: 8
 
 volumes:

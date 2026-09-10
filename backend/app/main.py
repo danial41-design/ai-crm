@@ -36,6 +36,7 @@ from app.modules.messages.router import webhook_router as waha_webhook_router
 from app.modules.onboarding.router import router as onboarding_router
 from app.modules.organizations.router import router as organizations_router
 from app.modules.outreach.router import router as outreach_router
+from app.modules.passes.router import router as passes_router
 from app.modules.pipelines.router import router as pipelines_router
 from app.modules.platform_admin.router import router as platform_admin_router
 from app.modules.teachers.router import router as teachers_router
@@ -142,6 +143,7 @@ for router in [
     automations_router,
     entities_router,
     finance_router,
+    passes_router,
     education_router,
     analytics_router,
     ai_router,
