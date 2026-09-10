@@ -20,7 +20,7 @@ from sqlalchemy.sql import table, column
 from alembic import op
 
 revision = "0027_role_access_fields"
-down_revision = "0026_finance_record_timestamps"
+down_revision = "0027_pass_records"
 branch_labels = None
 depends_on = None
 
