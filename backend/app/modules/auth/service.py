@@ -4,7 +4,13 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.permissions import DEFAULT_ROLE_PERMISSIONS, PERMISSION_KEYS, ROLE_NAMES
+from app.core.permissions import (
+    DEFAULT_ROLE_PERMISSIONS,
+    PERMISSION_KEYS,
+    ROLE_NAMES,
+    SYSTEM_ROLE_RANKS,
+)
+from app.shared.time import utcnow
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -55,7 +61,16 @@ async def provision_default_roles(
     permissions_by_key.update({permission.key: permission for permission in missing})
 
     roles = {
-        key: Role(organization_id=organization.id, key=key, name=ROLE_NAMES[key])
+        key: Role(
+            organization_id=organization.id,
+            key=key,
+            name=ROLE_NAMES[key],
+            rank=SYSTEM_ROLE_RANKS.get(key, 100),
+            is_system=True,
+            # Empty means "not narrowed": a bootstrapped role sees every section
+            # its permissions already allow.
+            menu_items=[],
+        )
         for key in DEFAULT_ROLE_PERMISSIONS
     }
     session.add_all(roles.values())
@@ -126,6 +141,10 @@ async def login(session: AsyncSession, data: LoginRequest) -> TokenResponse:
     )
     if not membership:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "No active organization")
+    # Recorded here rather than on every request: the column exists to answer
+    # "has this person ever signed in, and when", not to track activity.
+    user.last_login_at = utcnow()
+    await session.commit()
     return _tokens(user.id, membership)
 
 

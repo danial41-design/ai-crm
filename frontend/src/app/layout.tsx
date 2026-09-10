@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
+import "./auth-flow.css";
 
 // Variable axis: two files instead of eight, and every weight the landing
 // asks for (including 550 and 650) is a real instance rather than a synthesis.

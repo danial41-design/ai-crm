@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { PendingActionModal } from "@/components/pending-action-modal";
 import { useWorkspaceSearch } from "@/components/layout/workspace-shell";
+import { useSession } from "@/components/layout/session";
 import { Button, Segmented } from "@/components/ui/controls";
 import { api } from "@/lib/api";
 import type { PendingAction, Stage, ToolResult } from "@/lib/contracts";
@@ -69,6 +70,9 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
   const { query, setQuery, openAI } = useWorkspaceSearch();
   const { leads, contacts, pipelines, companies, customFields, contactFields, loading, error, reload } = useClients();
   const { owners, canReadMembers, byMembership, myMembershipId } = useOwners();
+  // Controls the member would be refused are hidden rather than shown and
+  // rejected. The endpoints behind them check the same permissions.
+  const { can } = useSession();
   const { visible: columns, toggle: toggleColumn, reset: resetColumns } = useColumns();
 
   const [view, setView] = useState<View>(initialView);
@@ -331,6 +335,10 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
       <ClientsToolbar
         selectedCount={picked.length}
         visibleCount={filtered.length}
+        canCreate={can("leads.create")}
+        canUpdate={can("leads.update")}
+        canDelete={can("leads.delete")}
+        canSend={can("messages.send")}
         anyActive={anyActive}
         busy={busy}
         canAdd={hasFunnel}

@@ -36,6 +36,11 @@ export type ToolbarProps = {
    *  actions is then offered the other way round. */
   allArchived: boolean;
   busy: boolean;
+  /** What the member may actually do. A control they would be refused is not
+   *  rendered — the endpoint behind it checks the same permission. */
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
   onAdd: () => void;
   onEdit: () => void;
   onReport: () => void;
@@ -85,29 +90,35 @@ export function TeachersToolbar(props: ToolbarProps) {
       hint: none ? "выберите" : count,
       onSelect: props.onAssignManager,
     },
+    ...(props.canUpdate ? [
     props.allArchived
-      ? {
+      ? ({
           label: "Восстановить",
           icon: <ArchiveRestore size={15} strokeWidth={1.8} />,
           disabled: none || busy,
           hint: none ? "выберите" : count,
           onSelect: () => props.onArchive(false),
-        }
-      : {
+        } as MenuItem)
+      : ({
           label: "Архивировать",
           icon: <Archive size={15} strokeWidth={1.8} />,
           disabled: none || busy,
           hint: none ? "выберите" : count,
           onSelect: () => props.onArchive(true),
-        },
-    {
-      label: "Удалить",
-      icon: <Trash2 size={15} strokeWidth={1.8} />,
-      danger: true,
-      disabled: none || busy,
-      hint: none ? "выберите" : count,
-      onSelect: props.onDelete,
-    },
+        } as MenuItem),
+    ] : []),
+    ...(props.canDelete
+      ? [
+          {
+            label: "Удалить",
+            icon: <Trash2 size={15} strokeWidth={1.8} />,
+            danger: true,
+            disabled: none || busy,
+            hint: none ? "выберите" : count,
+            onSelect: props.onDelete,
+          } as MenuItem,
+        ]
+      : []),
     "separator",
     { label: "Обновить список", icon: <RefreshCw size={15} strokeWidth={1.8} />, onSelect: props.onRefresh },
   ];
@@ -128,12 +139,15 @@ export function TeachersToolbar(props: ToolbarProps) {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="primary" onClick={props.onAdd}>
-        <Plus size={16} strokeWidth={2.2} />
-        Добавить
-      </Button>
+      {props.canCreate && (
+        <Button variant="primary" onClick={props.onAdd}>
+          <Plus size={16} strokeWidth={2.2} />
+          Добавить
+        </Button>
+      )}
 
       <div className="hidden items-center gap-2 lg:flex">
+        {props.canUpdate && (
         <Button
           disabled={needsOne}
           onClick={props.onEdit}
@@ -142,6 +156,7 @@ export function TeachersToolbar(props: ToolbarProps) {
           <Pencil size={14} strokeWidth={1.9} />
           Править
         </Button>
+        )}
 
         <Menu
           label="Отчёты"

@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext
 from app.models import ExternalImportRecord
+from app.shared.actor import branch_clause
 
 
 async def list_resources(
@@ -21,6 +22,8 @@ async def list_resources(
         ExternalImportRecord.organization_id == actor.organization_id,
         ExternalImportRecord.provider == "alfacrm",
         ExternalImportRecord.entity_type == entity_type,
+        # The member's own branches, AND-ed with whatever branch they asked for.
+        branch_clause(actor, ExternalImportRecord.branch_external_id),
     )
     if branch_id:
         statement = statement.where(ExternalImportRecord.branch_external_id == branch_id)
@@ -55,6 +58,8 @@ async def resource_summary(session: AsyncSession, actor: ActorContext) -> dict[s
         .where(
             ExternalImportRecord.organization_id == actor.organization_id,
             ExternalImportRecord.provider == "alfacrm",
+            # Counts a narrowed member can reconcile with the lists they can open.
+            branch_clause(actor, ExternalImportRecord.branch_external_id),
         )
         .group_by(ExternalImportRecord.entity_type)
     )
