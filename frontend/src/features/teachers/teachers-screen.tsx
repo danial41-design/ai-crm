@@ -3,6 +3,7 @@
 import { GraduationCap, Plus, RefreshCw, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSession } from "@/components/layout/session";
 import { Button } from "@/components/ui/controls";
 import { Toast, useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
@@ -49,6 +50,8 @@ export function TeachersScreen() {
   const { branches, loaded: branchesLoaded } = useBranches();
   const { managers, canReadMembers, byMembership, myMembershipId } = useManagers();
   const { toast, show, dismiss } = useToast();
+  // Hidden rather than shown-and-refused; the API checks the same keys.
+  const { can } = useSession();
   const { visible: columns, toggle: toggleColumn, reset: resetColumns } = useTeacherColumns();
 
   const [typed, setTyped] = useState("");
@@ -204,6 +207,9 @@ export function TeachersScreen() {
     <div className="flex flex-col gap-4">
       <TeachersToolbar
         selectedCount={picked.length}
+        canCreate={can("teachers.create")}
+        canUpdate={can("teachers.update")}
+        canDelete={can("teachers.delete")}
         allArchived={picked.length > 0 && picked.every((item) => item.status === "ARCHIVED")}
         busy={busy}
         onAdd={() => setForm({ mode: "create" })}

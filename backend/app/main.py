@@ -10,12 +10,14 @@ from fastapi.responses import ORJSONResponse
 from sqlalchemy import text
 from starlette.responses import Response
 
+from app.api.deps import guarded_sections
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.errors import unhandled_error_handler
 from app.core.logging import logger
 from app.core.metrics import http_metrics, registered_route
 from app.core.pipeline_metrics import collect as collect_pipeline_metrics
+from app.modules.access.router import router as access_router
 from app.modules.ai_agent.router import router as ai_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.router import router as auth_router
@@ -132,6 +134,7 @@ async def metrics() -> Response:
 for router in [
     auth_router,
     organizations_router,
+    access_router,
     platform_admin_router,
     onboarding_router,
     csv_import_router,
@@ -156,6 +159,11 @@ for router in [
     autopilot_drafts_router,
     autopilot_activity_router,
 ]:
-    app.include_router(router, prefix=settings.api_prefix)
+    # A member whose administrator narrowed them out of a section is refused by
+    # the API too, not only by the rail — see `SECTION_ROUTERS`. Routers whose
+    # prefix serves no single section are registered unguarded, as before.
+    app.include_router(
+        router, prefix=settings.api_prefix, dependencies=guarded_sections(router.prefix)
+    )
 
 app.add_exception_handler(Exception, unhandled_error_handler)

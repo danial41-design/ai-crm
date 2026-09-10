@@ -137,6 +137,10 @@ class User(Base, UUIDPKMixin, TimestampMixin):
     password_hash: Mapped[str] = mapped_column(String(512))
     full_name: Mapped[str] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: Stamped on every successful login. «Доступ в CRM» shows it as "Сегодня,
+    #: 15:32"; `None` means the account has never been used, which is the single
+    #: most useful thing to know about an invited employee.
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     memberships: Mapped[list[OrganizationMembership]] = relationship(back_populates="user")
 
 
@@ -161,6 +165,10 @@ class OrganizationMembership(Base, UUIDPKMixin, TimestampMixin):
     status: Mapped[MembershipStatus] = mapped_column(
         Enum(MembershipStatus), default=MembershipStatus.ACTIVE
     )
+    #: Per-organization details of the person: gender, phone, the branches they
+    #: work in. On the membership rather than the user because one person may
+    #: belong to two organizations with different branches in each.
+    profile: Mapped[dict[str, Any]] = mapped_column(default=dict)
     user: Mapped[User] = relationship(back_populates="memberships")
     roles: Mapped[list[Role]] = relationship(secondary="user_roles", lazy="selectin")
 
@@ -173,6 +181,27 @@ class Role(Base, UUIDPKMixin, TimestampMixin):
     )
     key: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(120))
+    #: Seniority, used to stop a role editing one at or above its own level.
+    #: OWNER 1000 / ADMIN 800 / MANAGER 500 / EMPLOYEE 100; custom roles pick
+    #: their own. Comparisons are the only meaning it carries.
+    rank: Mapped[int] = mapped_column(default=100, server_default="100")
+    #: True for the roles an organization is bootstrapped with, and shown as
+    #: «Стандартная». It records where the role came from and nothing else: a
+    #: standard role is edited, renamed, copied and deleted like any other. What
+    #: an organization is actually protected from is losing every member holding
+    #: administrative rights, which is checked against the rights themselves.
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    #: Which preset the role was last filled from, or NULL for a hand-built one.
+    #: Presentation only -- it is never consulted when deciding what a member may
+    #: do, so a role that diverged from its preset is still exactly its own
+    #: permissions.
+    template: Mapped[str | None] = mapped_column(String(32), default=None)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    #: Which sections of the workspace this role may open, as menu keys. Empty
+    #: means "everything the permissions already allow" -- the state every role
+    #: created before this column existed is in, so nobody loses a section on
+    #: upgrade.
+    menu_items: Mapped[list[str]] = mapped_column(JSON, default=list)
     permissions: Mapped[list[Permission]] = relationship(
         secondary="role_permissions", lazy="selectin"
     )

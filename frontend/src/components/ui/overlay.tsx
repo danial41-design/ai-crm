@@ -105,20 +105,32 @@ export function Sheet({
 }: SheetProps) {
   const ref = useRef<HTMLDivElement>(null);
   const id = useId();
+  // Set when the entrance animation is over, which is when the layer promotion
+  // that animation needed stops being useful -- see `.ap-settled`.
+  const [settled, setSettled] = useState(false);
   useBodyLock(true);
   useFocusTrap(ref, true);
 
+  // `ap-enter-*` carries the breakpoint inside its own CSS rather than through a
+  // Tailwind prefix, because a prefix on a hand-written class generates nothing.
   const shell =
     variant === "panel"
       ? `ml-auto h-full w-full max-w-[520px] rounded-t-[20px] sm:rounded-none
-         max-sm:mt-auto max-sm:h-[92dvh] sm:ap-side max-sm:ap-sheet sm:border-l sm:border-line`
+         max-sm:mt-auto max-sm:h-[92dvh] ap-enter-panel sm:border-l sm:border-line`
       : `mx-auto w-full max-w-[560px] rounded-t-[20px] sm:my-auto sm:rounded-[20px]
          max-sm:mt-auto max-sm:max-h-[92dvh] sm:max-h-[86dvh] sm:border sm:border-line
-         sm:ap-modal max-sm:ap-sheet`;
+         ap-enter-modal`;
 
   return (
+    // A plain tinted scrim, deliberately with no `backdrop-filter`. A filtered
+    // backdrop covers the whole viewport and has to be re-evaluated against
+    // whatever moves in front of it, which on Windows Chrome is enough to take
+    // wheel scrolling inside the dialog off the compositor's fast path. The
+    // blur was 2px and all but invisible against a 28% black tint, so it was
+    // paying for nothing; the tint alone still separates the dialog from the
+    // page behind it.
     <div
-      className="ap-fade fixed inset-0 z-[80] flex bg-scrim backdrop-blur-[2px]"
+      className="ap-fade fixed inset-0 z-[80] flex bg-scrim"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
@@ -137,7 +149,14 @@ export function Sheet({
             onClose();
           }
         }}
-        className={`flex min-h-0 flex-col overflow-hidden bg-panel shadow-raised outline-none ${shell} ${className}`}
+        // Only this element's own animation counts. `animationend` bubbles, so
+        // without the check a shimmer finishing somewhere in the body would
+        // report the panel as settled before it had finished arriving.
+        onAnimationEnd={(event) => {
+          if (event.target === event.currentTarget) setSettled(true);
+        }}
+        className={`flex min-h-0 flex-col overflow-hidden bg-panel shadow-raised outline-none
+                    ${shell} ${settled ? "ap-settled" : ""} ${className}`}
       >
         <header className="relative flex shrink-0 items-start gap-3 border-b border-line px-5 pb-3.5 pt-4 max-sm:pt-5">
           {/* The grab handle is decoration on desktop and an affordance on a
@@ -169,7 +188,12 @@ export function Sheet({
           </button>
         </header>
 
-        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${bodyClassName}`}>{children}</div>
+        {/* The dialog's only scroll container. Header and footer are flex
+            siblings that do not scroll, so one wheel gesture moves exactly one
+            thing, and `overscroll-contain` stops it handing off to the page. */}
+        <div className={`ap-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain ${bodyClassName}`}>
+          {children}
+        </div>
 
         {footer && (
           <footer className="ap-safe-b flex shrink-0 items-center justify-end gap-2 border-t border-line bg-panel px-5 py-3.5">
@@ -303,14 +327,26 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
     }
     // Re-measured rather than closed on scroll: the panel is fixed, so without
     // this it would stay behind while its trigger moved away underneath it.
+    //
+    // Coalesced to one measurement per frame. The listener is on the window in
+    // the capture phase, so it hears every scroll in the document -- including
+    // the one inside a dialog this popover was opened from. Measuring straight
+    // from the handler meant a `getBoundingClientRect` and a React render on
+    // every wheel tick, which is a forced layout in the middle of scrolling.
+    let queued = 0;
     function reposition() {
-      setAnchor(measure());
+      if (queued) return;
+      queued = requestAnimationFrame(() => {
+        queued = 0;
+        setAnchor(measure());
+      });
     }
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey, true);
-    window.addEventListener("scroll", reposition, true);
-    window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, { capture: true, passive: true });
+    window.addEventListener("resize", reposition, { passive: true });
     return () => {
+      if (queued) cancelAnimationFrame(queued);
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey, true);
       window.removeEventListener("scroll", reposition, true);
@@ -351,9 +387,21 @@ export function Popover({ trigger, align = "start", dock = false, label, classNa
             role="dialog"
             aria-label={label}
             style={style}
-            className={`ap-pop z-[75] flex flex-col overflow-hidden rounded-[14px] border border-line bg-panel shadow-pop
+            onAnimationEnd={(event) => {
+              // Same reason as the sheet: the layer was for the animation, and
+              // the animation is over.
+              if (event.target === event.currentTarget) event.currentTarget.classList.add("ap-settled");
+            }}
+            // Above the sheet scrim at z-80, not below it. A popover opened from
+            // inside a dialog -- the template picker in the role editor, the
+            // filter inside a mobile sheet -- was rendering behind the scrim and
+            // reading as a button that did nothing. Nothing is lost by putting it
+            // on top: the panel closes on any outside pointer-down, so it cannot
+            // still be there when a sheet opens over it.
+            // Above the sheet (80) and the drawer (85), below the toast (90).
+            className={`ap-pop z-[88] flex flex-col overflow-hidden rounded-[14px] border border-line bg-panel shadow-pop
                         ${anchor.docked
-                          ? "ap-sheet fixed inset-x-0 bottom-0 z-[80] max-h-[85dvh] rounded-b-none rounded-t-[20px]"
+                          ? "ap-sheet fixed inset-x-0 bottom-0 max-h-[85dvh] rounded-b-none rounded-t-[20px]"
                           : ""} ${className}`}
           >
             {children(close)}

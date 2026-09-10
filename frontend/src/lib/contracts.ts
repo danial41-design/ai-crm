@@ -37,6 +37,97 @@ export type Me = {
   organization_id: string;
   permissions: string[];
   roles: string[];
+  /** Menu keys this member may open, computed by the backend from their roles. */
+  menu?: string[];
+};
+
+/* --- Access: people, roles, permissions ------------------------------------ */
+
+export type AccessRoleRef = { id: string; key: string; name: string; rank: number };
+
+export type AccessUser = {
+  membership_id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  status: "ACTIVE" | "INVITED" | "DISABLED";
+  is_active_user: boolean;
+  /** ISO instant, or null when the account has never been signed into. */
+  last_login_at: string | null;
+  gender: string | null;
+  phone: string | null;
+  branch_ids: string[];
+  roles: AccessRoleRef[];
+  /** Returned once, by `POST /access/users`, when the password was generated. */
+  generated_password?: string | null;
+};
+
+export type AccessUserPage = {
+  items: AccessUser[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+
+export type AccessRole = {
+  id: string;
+  key: string;
+  name: string;
+  rank: number;
+  /** Created with the organization, and shown as «Стандартная». It records where
+   *  the role came from and confers no immutability: a standard role is edited,
+   *  renamed, copied and deleted like any other. */
+  is_system: boolean;
+  is_active: boolean;
+  /** Which preset the role was last filled from, or null for a hand-built one. */
+  template: string | null;
+  menu_items: string[];
+  permissions: string[];
+  permission_count: number;
+  /** The owner role holds `*`; it is every right rather than a list of them. */
+  is_full_access: boolean;
+  users: number;
+  /** False when this is the last role keeping somebody able to administer the
+   *  CRM. Deleting or narrowing it is what the server refuses, so the editor
+   *  warns on this rather than letting the save be the first sign of it. */
+  removable: boolean;
+};
+
+/** One entry in «Шаблон роли» — a starting point, never a grant of its own. */
+export type RoleTemplate = {
+  key: string;
+  label: string;
+  description: string;
+  /** A stable slug the UI maps to its own icon set. */
+  icon: string;
+  rank: number;
+  menu_items: string[];
+  permissions: string[];
+};
+
+/** `GET /access/permissions` — what a role can be granted, in readable form. */
+export type PermissionCatalog = {
+  groups: Array<{
+    key: string;
+    label: string;
+    permissions: Array<{ key: string; label: string }>;
+  }>;
+  menu: Array<{ key: string; label: string; permission: string }>;
+  /** `granted key -> key it cannot work without`, applied on save. */
+  implies: Record<string, string>;
+  templates: RoleTemplate[];
+  /** The rights that together mean "can administer the CRM". The server refuses
+   *  a change that would leave nobody holding all of them; the editor warns in
+   *  the same terms rather than letting the save be the first sign of it. */
+  admin_access: string[];
+};
+
+/** `DELETE /access/roles/{id}` — how many people moved, and where to. */
+export type RoleDeletion = {
+  role_id: string;
+  deleted: boolean;
+  reassigned: number;
+  reassigned_to: string | null;
 };
 
 export type OrganizationSummary = {

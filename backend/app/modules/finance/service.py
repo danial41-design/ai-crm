@@ -13,6 +13,7 @@ from app.core.context import ActorContext
 from app.models import ExternalImportRecord
 from app.modules.finance.models import FinanceRecord
 from app.modules.finance.schemas import FinanceRecordPatch, FinanceRecordWrite
+from app.shared.actor import branch_clause
 from app.shared.audit import add_audit
 
 ALFA_KIND = {
@@ -182,7 +183,11 @@ async def list_records(
 ) -> dict[str, Any]:
     actor.require("finance.read")
     statement: Select[Any] = select(FinanceRecord).where(
-        FinanceRecord.organization_id == actor.organization_id, FinanceRecord.kind == kind
+        FinanceRecord.organization_id == actor.organization_id,
+        FinanceRecord.kind == kind,
+        # AND-ed with the caller's own `branch_id` below, never replacing it: a
+        # member narrowed to one branch asking for another gets nothing back.
+        branch_clause(actor, FinanceRecord.branch_external_id),
     )
     if branch_id:
         statement = statement.where(FinanceRecord.branch_external_id == branch_id)
