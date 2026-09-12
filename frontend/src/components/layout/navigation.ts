@@ -8,7 +8,7 @@ import {
   MessageSquare,
   ShieldCheck,
   Sparkles,
-  Star,
+  KeyRound,
   Target,
   Ticket,
   Users,
@@ -34,6 +34,26 @@ export type WorkspaceRoute = {
    *  with this as its label rather than linking somewhere that 404s. */
   soon?: string;
 };
+
+/**
+ * Narrow a rail to what this member may open.
+ *
+ * `menu` is the list `/auth/me` returns — the backend's own answer, computed
+ * from the member's roles. Filtering here is presentation only: the same keys
+ * gate the routes, and every API behind them checks its own permission, so
+ * hiding an entry is a convenience rather than the control.
+ *
+ * A `null` menu means "not loaded yet"; the full rail is shown rather than an
+ * empty one, so the workspace does not flicker down to nothing on every reload.
+ */
+export function visibleNav(
+  routes: readonly WorkspaceRoute[],
+  menu: readonly string[] | null,
+): readonly WorkspaceRoute[] {
+  if (menu === null) return routes;
+  const allowed = new Set(menu);
+  return routes.filter((route) => route.action === "ai" || route.soon || allowed.has(route.key));
+}
 
 export type WorkspaceProfile = "IFLOW" | "ALFA" | "HYBRID";
 
@@ -127,7 +147,13 @@ const ALFA_NAV: readonly WorkspaceRoute[] = [
     href: "/settings",
     description: "Компания, доступы, интеграции и автоматизации.",
   },
-  { key: "club", label: "Бизнес клуб «Лидеры образования»", icon: Star, soon: "скоро" },
+  {
+    key: "access",
+    label: "Доступ в CRM",
+    icon: KeyRound,
+    href: "/access",
+    description: "Управление сотрудниками, ролями и правами доступа.",
+  },
 ];
 
 const HYBRID_NAV: readonly WorkspaceRoute[] = [

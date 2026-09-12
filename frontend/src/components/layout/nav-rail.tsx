@@ -5,7 +5,8 @@ import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { logout } from "@/lib/api";
 import { Brand } from "./brand";
-import { workspaceNav, type WorkspaceProfile } from "./navigation";
+import { visibleNav, workspaceNav, type WorkspaceProfile } from "./navigation";
+import { useSession } from "./session";
 
 /**
  * The navigation list itself, rendered in two shapes by one implementation:
@@ -28,6 +29,7 @@ export function NavRail({
   /** Closes the drawer after a tap. No-op on desktop. */
   onNavigate?: () => void;
 }) {
+  const { menu } = useSession();
   const router = useRouter();
 
   const base = compact
@@ -50,7 +52,7 @@ export function NavRail({
           compact ? "space-y-0.5 px-2" : "space-y-[1px] px-2.5"
         }`}
       >
-        {workspaceNav(profile).map((route) => {
+        {visibleNav(workspaceNav(profile), menu).map((route) => {
           const active = Boolean(route.href) && pathname.startsWith(route.href!);
           const tone = active
             ? "bg-selected text-heading"

@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.context import ActorContext
-from app.core.permissions import resolve_record_scope
 from app.models import MembershipStatus, OrganizationMembership, Role, User
+from app.shared.actor import actor_from_membership
 
 
 class PrincipalUnavailable(RuntimeError):
@@ -52,17 +52,7 @@ async def load_actor_context(
     membership = (await session.execute(stmt)).scalar_one_or_none()
     if membership is None:
         return None
-    role_keys = frozenset(role.key for role in membership.roles)
-    return ActorContext(
-        user_id=membership.user_id,
-        membership_id=membership.id,
-        organization_id=membership.organization_id,
-        permissions=frozenset(
-            permission.key for role in membership.roles for permission in role.permissions
-        ),
-        role_keys=role_keys,
-        record_scope=resolve_record_scope(role_keys),
-    )
+    return actor_from_membership(membership)
 
 
 async def resolve_principal(

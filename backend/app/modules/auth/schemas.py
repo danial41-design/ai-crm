@@ -41,3 +41,7 @@ class MeResponse(BaseModel):
     organization_id: UUID
     permissions: list[str]
     roles: list[str]
+    #: Sections this member may open, by menu key. Both the sidebar and the
+    #: route guard read this, so a section cannot be visible in one and closed
+    #: in the other.
+    menu: list[str] = []

@@ -43,6 +43,13 @@ export type ToolbarProps = {
    *  button then offers to build one instead of pretending it can add a client —
    *  a lead needs a pipeline and a stage, so there is nowhere to put one yet. */
   canAdd: boolean;
+  /** What the member may actually do. A control they would be refused is not
+   *  rendered — the endpoint behind it checks the same permission, so this is
+   *  tidiness rather than the control. */
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
+  canSend: boolean;
   columns: readonly ColumnKey[];
   onToggleColumn: (key: ColumnKey, next: boolean) => void;
   onResetColumns: () => void;
@@ -108,14 +115,18 @@ export function ClientsToolbar(props: ToolbarProps) {
       hint: none ? "выберите" : undefined,
       onSelect: props.onToggleAI,
     },
-    {
-      label: "Удалить выбранных",
-      icon: <Trash2 size={15} strokeWidth={1.8} />,
-      danger: true,
-      disabled: none || busy,
-      hint: none ? "выберите" : String(selectedCount),
-      onSelect: props.onDelete,
-    },
+    ...(props.canDelete
+      ? [
+          {
+            label: "Удалить выбранных",
+            icon: <Trash2 size={15} strokeWidth={1.8} />,
+            danger: true,
+            disabled: none || busy,
+            hint: none ? "выберите" : String(selectedCount),
+            onSelect: props.onDelete,
+          } as MenuItem,
+        ]
+      : []),
     "separator",
     { label: "Настроить воронку", icon: <Workflow size={15} strokeWidth={1.8} />, onSelect: props.onConfigureFunnel },
     { label: "Импорт и настройка через ИИ", icon: <Sparkles size={15} strokeWidth={1.8} />, onSelect: props.onAskAI },
@@ -149,26 +160,32 @@ export function ClientsToolbar(props: ToolbarProps) {
       {/* Never disabled. It used to be greyed out with no funnel, which made its
           own fallback unreachable: a disabled button fires no click, so the one
           control a new organization reaches for did nothing and explained nothing. */}
-      <Button variant="primary" onClick={props.onAdd}>
-        {props.canAdd ? <Plus size={16} strokeWidth={2.2} /> : <Workflow size={16} strokeWidth={2} />}
-        {props.canAdd ? "Добавить" : "Настроить воронку"}
-      </Button>
+      {props.canCreate && (
+        <Button variant="primary" onClick={props.onAdd}>
+          {props.canAdd ? <Plus size={16} strokeWidth={2.2} /> : <Workflow size={16} strokeWidth={2} />}
+          {props.canAdd ? "Добавить" : "Настроить воронку"}
+        </Button>
+      )}
 
       <div className="hidden items-center gap-2 lg:flex">
-        <Button
-          disabled={needsOne}
-          onClick={props.onEdit}
-          title={none ? "Выберите одного клиента" : selectedCount > 1 ? "Выберите только одного клиента" : undefined}
-        >
-          <Pencil size={14} strokeWidth={1.9} />
-          Править
-        </Button>
+        {props.canUpdate && (
+          <Button
+            disabled={needsOne}
+            onClick={props.onEdit}
+            title={none ? "Выберите одного клиента" : selectedCount > 1 ? "Выберите только одного клиента" : undefined}
+          >
+            <Pencil size={14} strokeWidth={1.9} />
+            Править
+          </Button>
+        )}
 
-        <Button disabled={none} onClick={props.onBroadcast} title={none ? "Выберите клиентов" : undefined}>
-          <Send size={14} strokeWidth={1.9} />
-          Рассылка
-          {selectedCount > 0 && <span className="text-faint">{selectedCount}</span>}
-        </Button>
+        {props.canSend && (
+          <Button disabled={none} onClick={props.onBroadcast} title={none ? "Выберите клиентов" : undefined}>
+            <Send size={14} strokeWidth={1.9} />
+            Рассылка
+            {selectedCount > 0 && <span className="text-faint">{selectedCount}</span>}
+          </Button>
+        )}
 
         <Menu
           label="Отчёты"

@@ -19,7 +19,7 @@ button,input,textarea,select { font:inherit; }
 .input:focus { border-color:#101315;box-shadow:0 0 0 3px #c9ff4755; }
 
 /* ==========================================================================
-   onAIcode workspace theme.
+   IFlowCRM workspace theme.
 
    Ported from the clients-cco design system. Light is declared on :root so a
    render that never reaches the bootstrap script is still readable; the script
@@ -180,6 +180,46 @@ html[data-theme="dark"], .dark, html[data-theme="dark"] .workspace { color-schem
 .ap-left { animation: ap-left .26s cubic-bezier(.32,.72,0,1) both; }
 .ap-rise { animation: ap-rise .22s cubic-bezier(.32,.72,0,1) both; }
 
+/* A sheet changes shape at the breakpoint: a bottom sheet on phones, a centred
+   dialog or a side panel on desktop. That used to be written as `sm:ap-modal
+   max-sm:ap-sheet` in the markup, which quietly did nothing at all -- these are
+   hand-written classes rather than Tailwind utilities, so Tailwind has no
+   definition to build a responsive variant from and emitted no rule for either
+   prefix. The panel appeared instantly while only the backdrop faded. Doing the
+   breakpoint here, in the one place that owns the animations, keeps it working
+   without depending on what the utility generator can see. */
+.ap-enter-modal { animation: ap-sheet .3s cubic-bezier(.32,.72,0,1) both; }
+.ap-enter-panel { animation: ap-sheet .3s cubic-bezier(.32,.72,0,1) both; }
+@media (min-width: 640px) {
+  .ap-enter-modal { animation: ap-modal .24s cubic-bezier(.32,.72,0,1) both; }
+  .ap-enter-panel { animation: ap-side .28s cubic-bezier(.32,.72,0,1) both; }
+}
+
+/* Every animation above moves only `transform` and `opacity`, which the
+   compositor can do on its own -- but only if it has been told to put the
+   element on its own layer first. Without this the browser re-rasterises the
+   whole panel on each frame and the dialog stutters on the way in. */
+.ap-modal, .ap-sheet, .ap-side, .ap-left, .ap-pop, .ap-rise,
+.ap-enter-modal, .ap-enter-panel { will-change: transform, opacity; }
+
+/* ...and the hint is dropped the moment the animation is over. Held for the
+   life of the dialog it stops being a hint and becomes a promoted layer that
+   nothing is animating: the scrolling body inside it is then rastered on its
+   own layer, and wheel scrolling loses the compositor fast path it would
+   otherwise have had. `will-change` is worth exactly as much as the animation
+   it precedes, and costs GPU memory for as long as it outlives it. */
+.ap-settled { will-change: auto; }
+
+/* The dialog's scrolling body. `stable` keeps the scrollbar's track reserved,
+   so opening a permission group cannot make the bar appear and shove the whole
+   form sideways mid-scroll. `auto` is explicit because a smooth-scrolling
+   ancestor would otherwise put an animation between the wheel and the content,
+   which reads as lag however fast it is. */
+.ap-scroll {
+  scrollbar-gutter: stable;
+  scroll-behavior: auto;
+}
+
 .ap-skeleton {
   background: linear-gradient(90deg, var(--panel-subtle) 25%, var(--panel-hover) 50%, var(--panel-subtle) 75%);
   background-size: 220% 100%;
@@ -190,7 +230,8 @@ html[data-theme="dark"], .dark, html[data-theme="dark"] .workspace { color-schem
 body.ap-locked { overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
-  .workspace *, .ap-fade, .ap-pop, .ap-modal, .ap-sheet, .ap-side, .ap-left, .ap-rise, .ap-skeleton {
+  .workspace *, .ap-fade, .ap-pop, .ap-modal, .ap-sheet, .ap-side, .ap-left, .ap-rise,
+  .ap-enter-modal, .ap-enter-panel, .ap-skeleton {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;

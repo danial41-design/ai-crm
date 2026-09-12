@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import Select, String, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import ActorContext, RecordScope
@@ -60,8 +60,28 @@ def serialize(teacher: Teacher) -> dict[str, Any]:
     }
 
 
+def _branch_scope(actor: ActorContext) -> ColumnElement[bool]:
+    """The teachers this member's branches let them see.
+
+    ``Teacher.branch_ids`` is a JSON array, so this reuses the containment test
+    the ``branch_id`` filter already uses: a string match on the rendered array,
+    anchored by the quotes so "12" cannot match "120". A teacher who belongs to
+    no branch belongs to the organization and stays visible to everyone.
+    """
+    if not actor.branch_ids:
+        return true()
+    rendered = func.cast(Teacher.branch_ids, String)
+    return or_(
+        rendered.in_(("[]", "null")),
+        Teacher.branch_ids.is_(None),
+        *(rendered.like(f'%"{branch_id}"%') for branch_id in sorted(actor.branch_ids)),
+    )
+
+
 def _scoped(actor: ActorContext) -> Select[tuple[Teacher]]:
-    statement = select(Teacher).where(Teacher.organization_id == actor.organization_id)
+    statement = select(Teacher).where(
+        Teacher.organization_id == actor.organization_id, _branch_scope(actor)
+    )
     if actor.record_scope == RecordScope.ASSIGNED:
         # Same rule the rest of the CRM applies: an employee sees what is theirs.
         statement = statement.where(Teacher.responsible_membership_id == actor.membership_id)
@@ -167,6 +187,7 @@ async def list_teachers(
             _filtered(
                 select(func.count()).select_from(Teacher).where(
                     Teacher.organization_id == actor.organization_id,
+                    _branch_scope(actor),
                     *(
                         [Teacher.responsible_membership_id == actor.membership_id]
                         if actor.record_scope == RecordScope.ASSIGNED
@@ -281,6 +302,23 @@ async def _validate(session: AsyncSession, actor: ActorContext, membership_id: U
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid membership reference")
 
 
+def _check_branches(actor: ActorContext, branch_ids: list[str] | None) -> None:
+    """Refuse to file a teacher under a branch the member does not work in.
+
+    Without this the write would succeed and the teacher would vanish from the
+    author's own list on the next request, which reads as data loss rather than
+    as the refusal it actually is.
+    """
+    if not actor.branch_ids or not branch_ids:
+        return
+    outside = {str(item) for item in branch_ids} - actor.branch_ids
+    if outside:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"Нет доступа к филиалам: {', '.join(sorted(outside))}",
+        )
+
+
 def _write_contacts(
     session: AsyncSession, teacher: Teacher, payload: list[Any], organization_id: UUID
 ) -> None:
@@ -302,6 +340,7 @@ async def create_teacher(
 ) -> dict[str, Any]:
     actor.require("teachers.create")
     await _validate(session, actor, data.responsible_membership_id)
+    _check_branches(actor, data.branch_ids)
     payload = data.model_dump(exclude={"contacts"})
     teacher = Teacher(organization_id=actor.organization_id, **payload)
     _write_contacts(session, teacher, data.contacts, actor.organization_id)
@@ -330,6 +369,8 @@ async def update_teacher(
     changes = data.model_dump(exclude_unset=True)
     if "responsible_membership_id" in changes:
         await _validate(session, actor, changes["responsible_membership_id"])
+    if "branch_ids" in changes:
+        _check_branches(actor, changes["branch_ids"])
     old = serialize(teacher)
     contacts = changes.pop("contacts", None)
     for key, value in changes.items():

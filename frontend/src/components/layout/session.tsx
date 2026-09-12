@@ -13,6 +13,16 @@ type SessionValue = {
   canReadMembers: boolean;
   byMembership: Map<string, Member>;
   displayName: string;
+  /** Sections this member may open, or `null` until `/auth/me` answers. */
+  menu: string[] | null;
+  /**
+   * Whether the member holds a permission.
+   *
+   * For hiding controls the member cannot use — never as the control itself.
+   * Every endpoint behind these buttons checks the same permission server-side,
+   * which is what actually stops the action.
+   */
+  can: (permission: string) => boolean;
 };
 
 const EMPTY: SessionValue = {
@@ -22,6 +32,9 @@ const EMPTY: SessionValue = {
   canReadMembers: false,
   byMembership: new Map(),
   displayName: "",
+  menu: null,
+  // Before `/auth/me` answers nothing is known, so nothing is claimed.
+  can: () => false,
 };
 
 const SessionContext = createContext<SessionValue>(EMPTY);
@@ -61,6 +74,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const list = members ?? [];
     const byMembership = new Map(list.map((member) => [member.membership_id, member]));
     const self = me ? byMembership.get(me.membership_id) : undefined;
+    const granted = new Set(me?.permissions ?? []);
     return {
       me,
       org,
@@ -68,6 +82,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       canReadMembers: list.length > 0,
       byMembership,
       displayName: self?.full_name || self?.email || "",
+      menu: me ? (me.menu ?? []) : null,
+      // The owner role holds `*`, which stands for every permission there is.
+      can: (permission: string) => granted.has("*") || granted.has(permission),
     };
   }, [me, org, members]);
 

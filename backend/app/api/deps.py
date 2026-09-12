@@ -1,4 +1,5 @@
-from typing import Annotated
+from collections.abc import Callable
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
@@ -10,9 +11,10 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.core.context import ActorContext, TenantContext
 from app.core.database import get_session
-from app.core.permissions import resolve_record_scope
 from app.core.security import decode_token
 from app.models import MembershipStatus, OrganizationMembership, Role, User
+from app.modules.access.catalog import SECTION_ROUTERS
+from app.shared.actor import actor_from_membership
 
 oauth2 = OAuth2PasswordBearer(tokenUrl=f"{settings.api_prefix}/auth/login")
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
@@ -36,19 +38,33 @@ async def get_actor(session: SessionDep, token: Annotated[str, Depends(oauth2)])
     membership = (await session.execute(stmt)).scalar_one_or_none()
     if not membership:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Inactive organization membership")
-    permissions = frozenset(p.key for role in membership.roles for p in role.permissions)
-    role_keys = frozenset(role.key for role in membership.roles)
-    return ActorContext(
-        user_id=user_id,
-        membership_id=membership.id,
-        organization_id=membership.organization_id,
-        permissions=permissions,
-        role_keys=role_keys,
-        record_scope=resolve_record_scope(role_keys),
-    )
+    return actor_from_membership(membership)
 
 
 ActorDep = Annotated[ActorContext, Depends(get_actor)]
+
+
+def section_guard(*keys: str) -> Callable[[ActorContext], None]:
+    """A dependency that closes a whole router to members without the section.
+
+    Applied where the routers are registered rather than on each endpoint, so a
+    route added later to a guarded module is covered the day it is written. The
+    permission checks inside the endpoints stay exactly as they were: this asks
+    the separate question of whether the member's roles open this part of the
+    workspace at all, which is what makes hiding an entry in the rail more than
+    cosmetic.
+    """
+
+    def guard(actor: ActorDep) -> None:
+        actor.require_section(*keys)
+
+    return guard
+
+
+def guarded_sections(prefix: str) -> list[Any]:
+    """`dependencies=` for a router, empty when its prefix maps to no section."""
+    keys = SECTION_ROUTERS.get(prefix)
+    return [Depends(section_guard(*keys))] if keys else []
 
 
 async def get_platform_admin(actor: ActorDep, session: SessionDep) -> ActorContext:
