@@ -173,7 +173,11 @@ const HYBRID_NAV: readonly WorkspaceRoute[] = [
  * profile per organization and all views continue to enforce permissions. */
 export function workspaceNav(profile: WorkspaceProfile): readonly WorkspaceRoute[] {
   if (profile === "IFLOW") return IFLOW_NAV;
-  if (profile === "ALFA") return ALFA_NAV;
+  // Settings are an IFlowCRM control surface (AI, funnels, integrations and
+  // automation). An AlfaCRM-only organization works from the operational
+  // sections and must not see this item at all. Keep ALFA_NAV itself intact so
+  // HYBRID can still include Settings in the same place.
+  if (profile === "ALFA") return ALFA_NAV.filter((route) => route.key !== "settings");
   return HYBRID_NAV;
 }
 

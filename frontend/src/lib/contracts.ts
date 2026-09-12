@@ -141,6 +141,54 @@ export type OrganizationSummary = {
   workspace_profile: "IFLOW" | "ALFA" | "HYBRID";
 };
 
+export type AlfaPerson = {
+  id: string;
+  external_id: string;
+  branch_id: string;
+  branch_name: string;
+  name: string;
+  phones: string[];
+  emails: string[];
+  addresses: string[];
+  websites: string[];
+  date_of_birth: string | null;
+  gender: string | null;
+  note: string | null;
+  assigned_id: string | null;
+  assigned_name: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type AlfaCustomer = AlfaPerson & {
+  kind: "CUSTOMER";
+  study_status_id: string | null;
+  study_status_name: string | null;
+  group_ids: string[];
+  group_names: string[];
+  teacher_ids: string[];
+  teacher_names: string[];
+  balance: string | null;
+  paid_lesson_count: number | null;
+  last_attend_date: string | null;
+  next_lesson_date: string | null;
+  paid_till: string | null;
+  reject_id: string | null;
+  reject_name: string | null;
+};
+
+export type AlfaLead = AlfaPerson & {
+  kind: "LEAD";
+  lead_status_ids: string[];
+  lead_status_names: string[];
+  lead_source_id: string | null;
+  lead_source_name: string | null;
+  pipeline_id: string | null;
+  pipeline_name: string | null;
+  reject_id: string | null;
+  reject_name: string | null;
+};
+
 /** GET /organizations/current/members. Requires `users.read`; a role without it
  *  simply sees no owner names, which the UI degrades to rather than failing. */
 export type Member = {

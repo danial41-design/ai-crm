@@ -27,6 +27,7 @@ type Organization = {
   business_type: string;
   ai_sender_name: string;
   autopilot: AutopilotSettings;
+  workspace_profile: "IFLOW" | "ALFA" | "HYBRID";
 };
 
 type Me = { roles: string[]; permissions: string[] };
@@ -508,7 +509,7 @@ export function GeneralSettings() {
         </div>
       </Panel>
 
-      {organization && (
+      {organization && organization.workspace_profile !== "ALFA" && (
         <div className="lg:col-span-2">
           <AutopilotPanel initial={organization.autopilot} canEdit={Boolean(canEditOrg)} />
         </div>

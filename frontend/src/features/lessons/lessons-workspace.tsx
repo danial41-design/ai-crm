@@ -437,6 +437,11 @@ export function LessonsWorkspace() {
     setAnchor(
       addDays(anchor, n * (view === "month" ? 30 : view === "week" ? 7 : 1)),
     );
+  const openToday = () => {
+    setTab("calendar");
+    setView("day");
+    setAnchor(new Date());
+  };
   async function remove(item: Lesson) {
     if (confirm(`Удалить урок «${item.name}»?`)) {
       await api(`/lessons/${item.id}`, { method: "DELETE" });
@@ -480,7 +485,7 @@ export function LessonsWorkspace() {
               <ChevronLeft size={17} />
             </button>
             <button
-              onClick={() => setAnchor(new Date())}
+              onClick={openToday}
               className="h-9 rounded-xl border border-line px-3 text-[12px] font-semibold hover:bg-selected"
             >
               Сегодня

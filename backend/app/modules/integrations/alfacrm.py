@@ -1,8 +1,9 @@
 """One-way, idempotent migration from AlfaCRM v2api.
 
 The API key is deliberately transient. Source rows are retained losslessly in
-ExternalImportRecord while currently supported entities are projected into the
-native Contacts/Leads/Lessons modules.
+ExternalImportRecord. Alfa-only tenants read typed Alfa customer/lead views;
+the established native Contact/Lead projection is reserved for non-Alfa and
+hybrid tenants. Operational education records keep their native projections.
 """
 
 from __future__ import annotations
@@ -34,12 +35,14 @@ from app.models import (
     Integration,
     Lead,
     Lesson,
+    Organization,
     Pipeline,
     PipelineStage,
 )
 from app.modules.automations.principal import PrincipalUnavailable, resolve_principal
 from app.modules.finance.service import project_alfacrm_record
 from app.modules.integrations.schemas import AlfaCRMImportJobOut, AlfaCRMImportRequest
+from app.modules.organizations.schemas import read_workspace_profile
 from app.modules.passes.service import project_alfacrm_record as project_alfacrm_pass_record
 from app.modules.teachers.models import Teacher, TeacherContact
 from app.shared.audit import add_audit
@@ -748,7 +751,16 @@ async def import_alfacrm(
         # progress denominator even if a source endpoint later returns an error.
         total = len(branches) * (len(_COLLECTION_ENDPOINTS) + 7)
         await report("Готовим импорт")
-        pipeline_pair = await _first_pipeline(session, actor.organization_id)
+        organization = await session.get(Organization, actor.organization_id)
+        alfa_only = bool(
+            organization and read_workspace_profile(organization.settings) == "ALFA"
+        )
+        # Native Contact/Lead are the IFlow domain.  Alfa-only organizations
+        # read their own typed customer/index projections below, while HYBRID
+        # deliberately keeps the established linking behaviour unchanged.
+        pipeline_pair = (
+            None if alfa_only else await _first_pipeline(session, actor.organization_id)
+        )
         counts["branch"] = len(branches)
         for branch_item in branches:
             branch = _id(branch_item.get("id"))
@@ -772,7 +784,8 @@ async def import_alfacrm(
             counts["customer"] = counts.get("customer", 0) + len(customers)
             for item in customers:
                 record = await _record(session, actor.organization_id, "customer", branch, item)
-                await _project_customer(session, actor, branch, item, record, pipeline_pair)
+                if not alfa_only:
+                    await _project_customer(session, actor, branch, item, record, pipeline_pair)
             await checkpoint(f"Филиал {branch}: клиенты")
 
             for entity, path in _COLLECTION_ENDPOINTS:

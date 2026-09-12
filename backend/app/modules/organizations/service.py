@@ -33,6 +33,11 @@ async def update_autopilot_settings(
     organization = await session.get(Organization, actor.organization_id)
     if organization is None:
         raise ValueError("organization not found")
+    # AlfaCRM-only tenants use the manual Alfa workflow.  Keep this invariant
+    # at the API boundary too: a cached page or a direct request must not turn
+    # autonomous outreach back on after the platform admin selected ALFA.
+    if read_workspace_profile(organization.settings) == "ALFA":
+        config = config.model_copy(update={"ai_enabled": False})
     before = read_autopilot_settings(organization.settings)
     organization.settings = write_autopilot_settings(organization.settings, config)
     timing_changed = (

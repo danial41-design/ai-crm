@@ -1,10 +1,7 @@
-import { ClientsScreen } from "@/features/clients/clients-screen";
+import { ProfiledPeopleScreen } from "@/features/alfacrm-people/profiled-people-screen";
 
-/**
- * «Лиды» is not a second database. It is the same lead records as «Клиенты»,
- * opened on the funnel instead of the list — which is why this route renders
- * the same screen rather than a parallel one with its own store.
- */
+/** IFlow/HYBRID use the native funnel. ALFA uses customer/index rows with
+ * is_study=0 through its separate typed screen. */
 export default function Page() {
-  return <ClientsScreen initialView="board" />;
+  return <ProfiledPeopleScreen alfaKind="leads" iflowView="board" />;
 }

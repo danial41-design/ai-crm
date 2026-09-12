@@ -19,6 +19,7 @@ from app.core.metrics import http_metrics, registered_route
 from app.core.pipeline_metrics import collect as collect_pipeline_metrics
 from app.modules.access.router import router as access_router
 from app.modules.ai_agent.router import router as ai_router
+from app.modules.alfacrm_people.router import router as alfacrm_people_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.router import router as auth_router
 from app.modules.automations.router import router as automations_router
@@ -152,6 +153,7 @@ for router in [
     ai_router,
     hitl_router,
     integrations_router,
+    alfacrm_people_router,
     messages_router,
     waha_webhook_router,
     knowledge_router,

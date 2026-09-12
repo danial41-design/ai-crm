@@ -1,5 +1,5 @@
-import { ClientsScreen } from "@/features/clients/clients-screen";
+import { ProfiledPeopleScreen } from "@/features/alfacrm-people/profiled-people-screen";
 
 export default function Page() {
-  return <ClientsScreen initialView="list" />;
+  return <ProfiledPeopleScreen alfaKind="customers" iflowView="list" />;
 }
