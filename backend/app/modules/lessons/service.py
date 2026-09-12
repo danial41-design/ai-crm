@@ -25,6 +25,10 @@ def serialize(item: Lesson) -> dict[str, Any]:
         "room_name": item.room_name,
         "teacher_names": item.teacher_names or [],
         "teacher_ids": [str(value) for value in (item.teacher_ids or [])],
+        # AlfaCRM may have several teachers with the same visible name.  Keep
+        # its native id in the API response so the timetable can keep them in
+        # separate lanes instead of stacking their lessons on one another.
+        "teacher_external_ids": item.teacher_external_ids or [],
         "group_names": item.group_names or [],
         "customer_names": item.customer_names or [],
         "note": item.note,

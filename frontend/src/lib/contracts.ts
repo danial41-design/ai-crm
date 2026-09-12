@@ -125,8 +125,18 @@ export type ClientWorkspace = {
     body: string;
     occurred_at: string;
   }>;
-  activities: Array<{ id: string; type: string; payload: Record<string, unknown>; occurred_at: string }>;
-  audit: Array<{ id: string; action: string; reason: string | null; timestamp: string }>;
+  activities: Array<{
+    id: string;
+    type: string;
+    payload: Record<string, unknown>;
+    occurred_at: string;
+  }>;
+  audit: Array<{
+    id: string;
+    action: string;
+    reason: string | null;
+    timestamp: string;
+  }>;
   touch: LeadTouch;
 };
 
@@ -188,7 +198,8 @@ export type ScenarioAction =
   | "progressive"
   | "handoff";
 
-export type ScheduleMode = "preserve" | "defer" | "stop" | "after_attachment" | "exact_time";
+export type ScheduleMode =
+  "preserve" | "defer" | "stop" | "after_attachment" | "exact_time";
 
 export type RequiredField = {
   key: string;
@@ -223,7 +234,12 @@ export type ScenarioRule = {
 };
 
 export type ScenarioNextAction =
-  | "after_delay" | "stage_interval" | "progressive" | "transition" | "stop" | "client_time";
+  | "after_delay"
+  | "stage_interval"
+  | "progressive"
+  | "transition"
+  | "stop"
+  | "client_time";
 
 export type FollowupDefaults = {
   followup_delay_minutes: number;
@@ -330,7 +346,12 @@ export type Integration = {
   provider: string;
   status: "CONNECTED" | "DISCONNECTED" | "ERROR";
   credential_ref: string | null;
-  config: { base_url: string; session: string; phone?: string; push_name?: string };
+  config: {
+    base_url: string;
+    session: string;
+    phone?: string;
+    push_name?: string;
+  };
   last_error: string | null;
 };
 
@@ -366,6 +387,11 @@ export type Lesson = {
   subject_name: string | null;
   room_name: string | null;
   teacher_names: string[];
+  /** Native teacher identifiers let the calendar use the teacher's colour even
+   * when two people share the same display name. */
+  teacher_ids: string[];
+  /** AlfaCRM teacher IDs. They distinguish teachers whose display names match. */
+  teacher_external_ids: string[];
   group_names: string[];
   customer_names: string[];
   note: string | null;
@@ -383,7 +409,8 @@ export type AlfaCRMImportResult = {
 
 export type AlfaCRMImportJob = {
   id: string;
-  status: "QUEUED" | "RUNNING" | "COMPLETED" | "COMPLETED_WITH_WARNINGS" | "FAILED";
+  status:
+    "QUEUED" | "RUNNING" | "COMPLETED" | "COMPLETED_WITH_WARNINGS" | "FAILED";
   progress_current: number;
   progress_total: number;
   progress_percent: number;
@@ -399,7 +426,8 @@ export type OrganizationBranch = { id: string; name: string };
 
 /* --- Teachers -------------------------------------------------------------- */
 
-export type TeacherContactKind = "mobile" | "whatsapp" | "work" | "email" | "telegram";
+export type TeacherContactKind =
+  "mobile" | "whatsapp" | "work" | "email" | "telegram";
 
 export type TeacherContact = {
   id?: string;

@@ -24,6 +24,15 @@ import { formatDateTime, formatRelative } from "./model";
 
 type Tab = "data" | "chat" | "history";
 
+type TouchEvent = {
+  id: string;
+  event_type: string;
+  scheduled_for: string | null;
+  next_attempt_at: string | null;
+  reason: string | null;
+  created_at: string;
+};
+
 function toLocalDateInput(value: string | null | undefined): string {
   if (!value) return "";
   const date = new Date(value);
@@ -86,10 +95,21 @@ export function ClientDetail({
   const [drafting, setDrafting] = useState(false);
   const [touchAt, setTouchAt] = useState("");
   const [stageId, setStageId] = useState("");
+  const [touchEvents, setTouchEvents] = useState<TouchEvent[]>([]);
+
+  const isStuck = Boolean(
+    workspace?.touch.next_attempt_at &&
+      new Date(workspace.touch.next_attempt_at).getTime() < Date.now() - 10 * 60 * 1000 &&
+      ["PLANNED", "RETRY"].includes(workspace.touch.touch_status),
+  );
 
   const refresh = async () => {
-    const next = await api<ClientWorkspace>(`/leads/${leadId}/workspace`);
+    const [next, events] = await Promise.all([
+      api<ClientWorkspace>(`/leads/${leadId}/workspace`),
+      api<TouchEvent[]>(`/leads/${leadId}/touch-events`),
+    ]);
     setWorkspace(next);
+    setTouchEvents(events);
     setTouchAt(toLocalDateInput(next.touch?.next_attempt_at ?? next.touch?.scheduled_for));
     setStageId(next.lead.stage_id);
     return next;
@@ -97,10 +117,14 @@ export function ClientDetail({
 
   useEffect(() => {
     let active = true;
-    api<ClientWorkspace>(`/leads/${leadId}/workspace`)
-      .then((result) => {
+    Promise.all([
+      api<ClientWorkspace>(`/leads/${leadId}/workspace`),
+      api<TouchEvent[]>(`/leads/${leadId}/touch-events`),
+    ])
+      .then(([result, events]) => {
         if (!active) return;
         setWorkspace(result);
+        setTouchEvents(events);
         setTouchAt(toLocalDateInput(result.touch?.next_attempt_at ?? result.touch?.scheduled_for));
         setStageId(result.lead.stage_id);
       })
@@ -193,6 +217,12 @@ export function ClientDetail({
       at: item.timestamp,
       title: item.action,
       body: item.reason ?? "",
+    })),
+    ...touchEvents.map((item) => ({
+      id: `t-${item.id}`,
+      at: item.created_at,
+      title: `Касание: ${item.event_type}`,
+      body: item.reason ?? "Без причины",
     })),
   ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
 
@@ -372,6 +402,37 @@ export function ClientDetail({
                     {workspace.touch.touch_status === "ARCHIVED" ? "Вернуть в работу" : "Назначить"}
                   </Button>
                 </div>
+                {isStuck && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      busy={busy}
+                      onClick={() =>
+                        void guard(async () => {
+                          await api(`/leads/${leadId}/touch-now`, { method: "POST" });
+                          await refresh();
+                          onUpdated();
+                        }, "Не удалось поставить касание первым в очереди.")
+                      }
+                    >
+                      Касание сейчас
+                    </Button>
+                    <Button
+                      size="sm"
+                      busy={busy}
+                      onClick={() =>
+                        void guard(async () => {
+                          await api(`/leads/${leadId}/touch-queue`, { method: "POST" });
+                          await refresh();
+                          onUpdated();
+                        }, "Не удалось вернуть лид в очередь.")
+                      }
+                    >
+                      В очередь
+                    </Button>
+                  </div>
+                )}
               </section>
 
               {workspace.touch.attention_required && (

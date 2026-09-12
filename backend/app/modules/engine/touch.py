@@ -551,7 +551,28 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
                     source=SOURCE,
                 )
                 await session.delete(lead)
+                # This card owned a real place in the paced first-contact lane.
+                # Do not leave an empty 8–13 minute window behind it: move the
+                # next eligible first contact into that place and close the rest
+                # of the queue while retaining its existing spacing.
+                next_lead_id = await touch_schedule.compact_first_touch_queue(
+                    session,
+                    organization,
+                    freed_at=expected_due,
+                    excluded_lead_id=lead.id,
+                    reason="Освободили слот: номер лида не зарегистрирован в WhatsApp",
+                )
                 await session.commit()
+                # `scan_due` selected candidates before this WhatsApp check.
+                # Queue the newly due successor explicitly, otherwise it would
+                # wait for the next poll even though its slot is available now.
+                if next_lead_id is not None:
+                    try:
+                        from app.worker import run_autopilot_touch_now
+
+                        run_autopilot_touch_now.delay(str(organization_id), str(next_lead_id))
+                    except Exception:  # noqa: BLE001 - durable due state is fallback
+                        pass
                 await idempotency.succeed(
                     session,
                     claim.entry,
@@ -816,8 +837,10 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
     # a fresh paced queue. This is idempotent for future slots and runs after every
     # worker/Docker restart without a separate migration or startup hook.
     requeued = await touch_schedule.recover_overdue_queues(session)
-    if requeued:
-        await session.commit()
+    # A recovery pass uses transaction-scoped organization locks.  Commit even
+    # when there was nothing overdue, otherwise a no-op pass would keep the lock
+    # through the whole sending loop and make a concurrent pass wait needlessly.
+    await session.commit()
 
     capacity_forecasts, capacity_state_changed = await _initial_queue_forecasts(session)
     normal_organizations = {

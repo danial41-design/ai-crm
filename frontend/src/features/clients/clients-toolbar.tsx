@@ -3,6 +3,7 @@
 import {
   Bot,
   BotOff,
+  CircleAlert,
   Columns3,
   Download,
   FileSpreadsheet,
@@ -57,6 +58,9 @@ export type ToolbarProps = {
   onConfigureFunnel: () => void;
   onAskAI: () => void;
   onRefresh: () => void;
+  stuckCount: number;
+  showingStuck: boolean;
+  onShowStuck: () => void;
   /** «Фильтр», passed in so the toolbar does not own filter state. */
   filter: React.ReactNode;
 };
@@ -185,6 +189,16 @@ export function ClientsToolbar(props: ToolbarProps) {
             </Button>
           )}
         />
+
+        <Button
+          variant={props.showingStuck ? "primary" : "secondary"}
+          onClick={props.onShowStuck}
+          title="Касания, которые должны были начаться более 10 минут назад"
+        >
+          <CircleAlert size={15} strokeWidth={1.9} />
+          Застрявшие лиды
+          {props.stuckCount > 0 && <span className="text-current/75">{props.stuckCount}</span>}
+        </Button>
       </div>
 
       <Menu

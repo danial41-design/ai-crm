@@ -8,6 +8,7 @@ native Contacts/Leads/Lessons modules.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import re
 import socket
@@ -45,6 +46,14 @@ from app.shared.audit import add_audit
 
 PROVIDER = "alfacrm"
 RUNNING_STATUSES = {"QUEUED", "RUNNING"}
+TEACHER_SCHEDULE_COLORS = (
+    "#0071E3",
+    "#34A853",
+    "#7C3AED",
+    "#EF6C00",
+    "#D92D78",
+    "#129E9E",
+)
 ProgressCallback = Callable[[int, int, str, dict[str, int], list[str]], Awaitable[None]]
 PageCallback = Callable[[int, int | None], Awaitable[None]]
 _HOST = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -258,7 +267,12 @@ def _date(value: Any) -> date | None:
 
 
 def _time(value: Any, fallback: time) -> time:
-    raw = str(value or "").strip()[:5]
+    # AlfaCRM returns either "18:00", an ISO timestamp, or a SQL-style
+    # timestamp such as "2026-09-08 18:00:01". Taking the first five
+    # characters turns the latter into "2026-" and silently collapses a whole
+    # day to the fallback 09:00–10:00.
+    match = re.search(r"(\d{1,2}:\d{2})(?::\d{2})?", str(value or ""))
+    raw = match.group(1) if match else ""
     try:
         return datetime.strptime(raw, "%H:%M").time()
     except ValueError:
@@ -502,6 +516,24 @@ def _teacher_gender(value: Any) -> str | None:
     return {"0": "female", "1": "male", "2": "other"}.get(raw, raw[:16] or None)
 
 
+def _teacher_color(item: dict[str, Any], external_id: str) -> str:
+    """Return AlfaCRM's colour when available, otherwise a stable palette colour.
+
+    The current AlfaCRM teacher endpoint does not return a colour, but some
+    installations expose it under one of these names.  Falling back to a digest
+    (rather than Python's randomized ``hash``) means the same teacher retains
+    the same calendar colour after every import and process restart.
+    """
+    for key in ("color", "colour", "calendar_color", "schedule_color"):
+        raw = str(item.get(key) or "").strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?", raw):
+            return raw.upper()
+    index = int.from_bytes(
+        hashlib.blake2s(external_id.encode("utf-8"), digest_size=2).digest(), "big"
+    ) % len(TEACHER_SCHEDULE_COLORS)
+    return TEACHER_SCHEDULE_COLORS[index]
+
+
 async def _project_teacher(
     session: AsyncSession,
     organization_id: UUID,
@@ -529,6 +561,10 @@ async def _project_teacher(
         branch_ids.append(branch)
     if teacher is not None:
         teacher.branch_ids = list(dict.fromkeys([*(teacher.branch_ids or []), *branch_ids]))
+        # Imported colours should fill a missing value only. A coordinator's
+        # manual choice in IFlowCRM is authoritative and must survive sync.
+        if not teacher.color:
+            teacher.color = _teacher_color(item, external_id)
         return False
 
     name = str(item.get("name") or item.get("fio") or f"Педагог AlfaCRM #{external_id}").strip()
@@ -542,6 +578,7 @@ async def _project_teacher(
         hired_at=_date(item.get("e_date") or item.get("hired_at")),
         note=_teacher_text(item.get("note"), limit=4000),
         status="ACTIVE",
+        color=_teacher_color(item, external_id),
         branch_ids=branch_ids,
         external_source=PROVIDER,
         external_id=external_id,

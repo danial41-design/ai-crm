@@ -393,6 +393,46 @@ async def set_lead_touch_schedule(
     return await _touch_projection(session, lead)
 
 
+async def prioritize_lead_touch(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID
+) -> dict[str, object]:
+    lead = await get_lead(session, actor, lead_id, "leads.update", for_update=True)
+    stage = await session.get(PipelineStage, lead.stage_id)
+    organization = await session.get(Organization, actor.organization_id)
+    if stage is None or organization is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Lead schedule is unavailable")
+    try:
+        await touch_schedule.prioritize_touch(session, lead, stage, organization)
+    except ValueError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    await session.commit()
+    # The durable queue is already saved. Ask the worker to process the first
+    # slot now, but never lose it if Redis is temporarily unavailable.
+    try:
+        from app.worker import run_autopilot_touch_now
+
+        run_autopilot_touch_now.delay(str(actor.organization_id), str(lead.id))
+    except Exception:  # noqa: BLE001
+        pass
+    return await _touch_projection(session, lead)
+
+
+async def enqueue_lead_touch(
+    session: AsyncSession, actor: ActorContext, lead_id: UUID
+) -> dict[str, object]:
+    lead = await get_lead(session, actor, lead_id, "leads.update", for_update=True)
+    stage = await session.get(PipelineStage, lead.stage_id)
+    organization = await session.get(Organization, actor.organization_id)
+    if stage is None or organization is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Lead schedule is unavailable")
+    try:
+        await touch_schedule.enqueue_touch(session, lead, stage, organization)
+    except ValueError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    await session.commit()
+    return await _touch_projection(session, lead)
+
+
 async def clear_lead_attention(
     session: AsyncSession, actor: ActorContext, lead_id: UUID
 ) -> dict[str, object]:

@@ -19,7 +19,12 @@ import { createPortal } from "react-dom";
 import { Panel } from "@/components/ui/panel";
 import { useOrganizationBranch } from "@/components/layout/branch-context";
 import { api } from "@/lib/api";
-import type { EducationRecord, Lesson, TeacherPage } from "@/lib/contracts";
+import type {
+  EducationRecord,
+  Lesson,
+  Teacher,
+  TeacherPage,
+} from "@/lib/contracts";
 
 const FIELD =
   "w-full rounded-xl border border-line bg-subtle px-3 py-2.5 text-[13px] text-fg outline-none focus:border-line-strong";
@@ -28,6 +33,7 @@ const STATUS: Record<string, string> = {
   DONE: "Проведён",
   CANCELED: "Отменён",
 };
+const FALLBACK_LESSON_COLOR = "#217A43";
 type View = "day" | "week" | "month";
 const iso = (v: Date) =>
   `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}`;
@@ -49,6 +55,46 @@ const duration = (from: string, to: string) => {
   );
   return `${minutes} мин`;
 };
+
+type LessonTeacher = { key: string; name: string; color: string };
+
+function lessonTeacher(item: Lesson, teachers: Teacher[]): LessonTeacher {
+  const byId = new Map(teachers.map((teacher) => [teacher.id, teacher]));
+  const byName = new Map(
+    teachers.map((teacher) => [teacher.full_name, teacher]),
+  );
+  const byExternalId = new Map(
+    teachers
+      .filter((teacher): teacher is Teacher & { external_id: string } =>
+        Boolean(teacher.external_id),
+      )
+      .map((teacher) => [teacher.external_id, teacher]),
+  );
+  const teacher =
+    (item.teacher_ids ?? []).map((id) => byId.get(id)).find(Boolean) ??
+    (item.teacher_external_ids ?? [])
+      .map((id) => byExternalId.get(id))
+      .find(Boolean) ??
+    item.teacher_names
+      .map(
+        (name) =>
+          byName.get(name) ?? byExternalId.get(name.replace(/^#/, "").trim()),
+      )
+      .find(Boolean);
+  if (teacher) {
+    return {
+      key: teacher.id,
+      name: teacher.full_name,
+      color: teacher.color || FALLBACK_LESSON_COLOR,
+    };
+  }
+  const name = item.teacher_names[0] || "Без педагога";
+  return { key: `name:${name}`, name, color: FALLBACK_LESSON_COLOR };
+}
+
+function lessonColor(item: Lesson, teachers: Teacher[]) {
+  return lessonTeacher(item, teachers).color;
+}
 
 type Choice = { value: string; label: string; hint?: string };
 
@@ -114,7 +160,9 @@ function ChoicePicker({
         </label>
         <div className="mt-2 max-h-72 overflow-y-auto pr-1">
           {!matches.length ? (
-            <p className="px-2 py-4 text-[12px] text-muted">Ничего не найдено</p>
+            <p className="px-2 py-4 text-[12px] text-muted">
+              Ничего не найдено
+            </p>
           ) : (
             matches.map((option) => {
               const checked = selected.includes(option.label);
@@ -134,7 +182,11 @@ function ChoicePicker({
                   )}
                   <span className="min-w-0">
                     <b className="block font-medium">{option.label}</b>
-                    {option.hint && <span className="text-[11px] text-muted">{option.hint}</span>}
+                    {option.hint && (
+                      <span className="text-[11px] text-muted">
+                        {option.hint}
+                      </span>
+                    )}
                   </span>
                 </button>
               );
@@ -143,7 +195,11 @@ function ChoicePicker({
         </div>
         {multiple && (
           <div className="mt-3 flex justify-end">
-            <button type="button" onClick={onClose} className="rounded-xl bg-accent px-4 py-2 text-[12px] font-semibold text-white">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl bg-accent px-4 py-2 text-[12px] font-semibold text-white"
+            >
               Готово
             </button>
           </div>
@@ -172,12 +228,33 @@ function SearchSelect({
   return (
     <div className="block text-[12px] text-muted">
       <span>{label}</span>
-      <button type="button" onClick={() => setOpen(true)} className={`${FIELD} mt-1 flex min-h-10 items-center justify-between text-left ${open ? "border-line-strong" : ""}`}>
-        <span className={value ? "text-fg" : "text-faint"}>{value || placeholder}</span>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={`${FIELD} mt-1 flex min-h-10 items-center justify-between text-left ${open ? "border-line-strong" : ""}`}
+      >
+        <span className={value ? "text-fg" : "text-faint"}>
+          {value || placeholder}
+        </span>
         <ChevronDown size={15} className="text-faint" />
       </button>
       {open && (
-        <ChoicePicker title={label} query={query} onQueryChange={setQuery} options={options} selected={value ? [value] : []} onChoose={(option) => { onChange(option.label); setQuery(""); setOpen(false); }} onClose={() => { setQuery(""); setOpen(false); }} />
+        <ChoicePicker
+          title={label}
+          query={query}
+          onQueryChange={setQuery}
+          options={options}
+          selected={value ? [value] : []}
+          onChoose={(option) => {
+            onChange(option.label);
+            setQuery("");
+            setOpen(false);
+          }}
+          onClose={() => {
+            setQuery("");
+            setOpen(false);
+          }}
+        />
       )}
     </div>
   );
@@ -211,12 +288,30 @@ function MultiSearchSelect({
   return (
     <div className="block text-[12px] text-muted">
       <span>{label}</span>
-      <button type="button" onClick={() => setOpen(true)} className={`${FIELD} mt-1 flex min-h-10 items-center justify-between text-left ${open ? "border-line-strong" : ""}`}>
-        <span className={value ? "line-clamp-1 text-fg" : "text-faint"}>{value || placeholder}</span>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={`${FIELD} mt-1 flex min-h-10 items-center justify-between text-left ${open ? "border-line-strong" : ""}`}
+      >
+        <span className={value ? "line-clamp-1 text-fg" : "text-faint"}>
+          {value || placeholder}
+        </span>
         <ChevronDown size={15} className="shrink-0 text-faint" />
       </button>
       {open && (
-        <ChoicePicker title={label} query={query} onQueryChange={setQuery} options={options} selected={selected} multiple onChoose={(option) => toggle(option.label)} onClose={() => { setQuery(""); setOpen(false); }} />
+        <ChoicePicker
+          title={label}
+          query={query}
+          onQueryChange={setQuery}
+          options={options}
+          selected={selected}
+          multiple
+          onChoose={(option) => toggle(option.label)}
+          onClose={() => {
+            setQuery("");
+            setOpen(false);
+          }}
+        />
       )}
     </div>
   );
@@ -253,6 +348,7 @@ export function LessonsWorkspace() {
   const [view, setView] = useState<View>("week");
   const [tab, setTab] = useState<"calendar" | "list">("calendar");
   const [items, setItems] = useState<Lesson[]>([]);
+  const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [status, setStatus] = useState("ALL");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -291,6 +387,31 @@ export function LessonsWorkspace() {
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => {
+    let active = true;
+    const branch = selectedBranchId
+      ? `&branch_id=${encodeURIComponent(selectedBranchId)}`
+      : "";
+    void api<TeacherPage>(`/teachers?page_size=100&status=ACTIVE${branch}`)
+      .then((page) => {
+        if (active) setTeachers(page.items);
+      })
+      .catch(() => {
+        // The schedule itself remains useful if the roster is temporarily down.
+        if (active) setTeachers([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchId]);
+  const colorForLesson = useCallback(
+    (item: Lesson) => lessonColor(item, teachers),
+    [teachers],
+  );
+  const teacherForLesson = useCallback(
+    (item: Lesson) => lessonTeacher(item, teachers),
+    [teachers],
+  );
   const shown = useMemo(
     () =>
       items.filter(
@@ -418,15 +539,25 @@ export function LessonsWorkspace() {
           Загружаем расписание…
         </Panel>
       ) : tab === "list" ? (
-        <LessonList items={shown} onEdit={setEdit} onDelete={remove} />
-      ) : (
-        <Schedule
-          view={view}
-          days={days}
+        <LessonList
           items={shown}
-          anchor={anchor}
+          colorForLesson={colorForLesson}
           onEdit={setEdit}
+          onDelete={remove}
         />
+      ) : (
+        <>
+          <TeacherLegend teachers={teachers} />
+          <Schedule
+            view={view}
+            days={days}
+            items={shown}
+            anchor={anchor}
+            colorForLesson={colorForLesson}
+            teacherForLesson={teacherForLesson}
+            onEdit={setEdit}
+          />
+        </>
       )}
       {edit && (
         <Editor
@@ -445,10 +576,12 @@ export function LessonsWorkspace() {
 
 function LessonList({
   items,
+  colorForLesson,
   onEdit,
   onDelete,
 }: {
   items: Lesson[];
+  colorForLesson: (item: Lesson) => string;
   onEdit: (i: Lesson) => void;
   onDelete: (i: Lesson) => Promise<void>;
 }) {
@@ -489,7 +622,18 @@ function LessonList({
                   {duration(i.time_from, i.time_to)}
                 </td>
                 <td className="max-w-48 px-4 py-3">
-                  {names(i.teacher_names) || "—"}
+                  {i.teacher_names.length ? (
+                    <span className="inline-flex items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: colorForLesson(i) }}
+                      />
+                      {names(i.teacher_names)}
+                    </span>
+                  ) : (
+                    "—"
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   <b>{i.subject_name || i.name}</b>
@@ -531,19 +675,60 @@ function LessonList({
   );
 }
 
+function TeacherLegend({ teachers }: { teachers: Teacher[] }) {
+  if (!teachers.length) return null;
+  // AlfaCRM can keep several technical teacher records with the same visible
+  // name. Keep those records for lesson matching, but do not repeat one name
+  // several times in the human-facing schedule legend.
+  const visibleTeachers = Array.from(
+    new Map(teachers.map((teacher) => [teacher.full_name, teacher])).values(),
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 text-[11px] text-muted">
+      {visibleTeachers.map((teacher) => (
+        <span
+          key={teacher.id}
+          className="inline-flex max-w-48 items-center gap-1.5 truncate"
+        >
+          <span
+            aria-hidden="true"
+            className="h-2.5 w-2.5 shrink-0 rounded-sm"
+            style={{ backgroundColor: teacher.color || FALLBACK_LESSON_COLOR }}
+          />
+          <span className="truncate">{teacher.full_name}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function Schedule({
   view,
   days,
   items,
   anchor,
+  colorForLesson,
+  teacherForLesson,
   onEdit,
 }: {
   view: View;
   days: Date[];
   items: Lesson[];
   anchor: Date;
+  colorForLesson: (item: Lesson) => string;
+  teacherForLesson: (item: Lesson) => LessonTeacher;
   onEdit: (i: Lesson) => void;
 }) {
+  if (view === "day") {
+    return (
+      <TeacherDaySchedule
+        date={anchor}
+        items={items.filter((item) => item.lesson_date === iso(anchor))}
+        teacherForLesson={teacherForLesson}
+        onEdit={onEdit}
+      />
+    );
+  }
   if (view === "month")
     return (
       <div className="grid grid-cols-7 overflow-hidden rounded-2xl border border-line bg-panel">
@@ -568,7 +753,8 @@ function Schedule({
                 <button
                   key={i.id}
                   onClick={() => onEdit(i)}
-                  className="mt-1 block w-full truncate rounded bg-accent-soft px-1.5 py-1 text-left text-[10px] text-accent"
+                  className="mt-1 block w-full truncate rounded px-1.5 py-1 text-left text-[10px] font-medium text-white shadow-sm transition-opacity hover:opacity-85"
+                  style={{ backgroundColor: colorForLesson(i) }}
                 >
                   {i.time_from} {i.subject_name || i.name}
                 </button>
@@ -577,7 +763,7 @@ function Schedule({
         ))}
       </div>
     );
-  const columns = view === "day" ? [anchor] : days;
+  const columns = days;
   return (
     <Panel className="overflow-x-auto">
       <div className="min-w-[900px]">
@@ -625,6 +811,7 @@ function Schedule({
                   item={i}
                   col={col}
                   total={columns.length}
+                  color={colorForLesson(i)}
                   onClick={() => onEdit(i)}
                 />
               )),
@@ -634,15 +821,120 @@ function Schedule({
     </Panel>
   );
 }
+
+function TeacherDaySchedule({
+  date,
+  items,
+  teacherForLesson,
+  onEdit,
+}: {
+  date: Date;
+  items: Lesson[];
+  teacherForLesson: (item: Lesson) => LessonTeacher;
+  onEdit: (item: Lesson) => void;
+}) {
+  const lanes = Array.from(
+    new Map(
+      items.map((item) => {
+        const teacher = teacherForLesson(item);
+        return [teacher.key, teacher] as const;
+      }),
+    ).values(),
+  );
+  const laneIndex = new Map(
+    lanes.map((teacher, index) => [teacher.key, index]),
+  );
+  const laneCount = Math.max(1, lanes.length);
+  const gridColumns = `64px repeat(${laneCount}, minmax(112px, 1fr))`;
+  return (
+    <Panel className="overflow-x-auto">
+      <div
+        className="min-w-[900px]"
+        style={{ minWidth: `${64 + laneCount * 112}px` }}
+      >
+        <div
+          className="grid border-b border-line"
+          style={{ gridTemplateColumns: gridColumns }}
+        >
+          <div className="p-3" />
+          {lanes.map((teacher) => (
+            <div
+              key={teacher.key}
+              className="min-w-0 border-l border-line p-2 text-center"
+              title={teacher.name}
+            >
+              <span className="inline-flex max-w-full items-center gap-1.5 text-[11px] font-semibold text-heading">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                  style={{ backgroundColor: teacher.color }}
+                />
+                <span className="truncate">{teacher.name}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+        <div
+          className="grid border-b border-line"
+          style={{ gridTemplateColumns: gridColumns }}
+        >
+          <div className="p-2" />
+          <div
+            className="p-2 text-center text-[12px] font-semibold text-muted"
+            style={{ gridColumn: `span ${laneCount}` }}
+          >
+            {date.toLocaleDateString("ru-RU", {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+            })}
+          </div>
+        </div>
+        <div
+          className="relative grid"
+          style={{ gridTemplateColumns: gridColumns }}
+        >
+          {Array.from({ length: 13 }, (_, hour) => (
+            <div key={hour} className="contents">
+              <div className="h-16 border-b border-line p-2 text-right text-[11px] text-muted">
+                {String(hour + 8).padStart(2, "0")}:00
+              </div>
+              {Array.from({ length: laneCount }, (_, lane) => (
+                <div
+                  key={lane}
+                  className="h-16 border-b border-l border-line"
+                />
+              ))}
+            </div>
+          ))}
+          {items.map((item) => {
+            const teacher = teacherForLesson(item);
+            return (
+              <Block
+                key={item.id}
+                item={item}
+                col={laneIndex.get(teacher.key) ?? 0}
+                total={laneCount}
+                color={teacher.color}
+                onClick={() => onEdit(item)}
+              />
+            );
+          })}
+        </div>
+      </div>
+    </Panel>
+  );
+}
 function Block({
   item,
   col,
   total,
+  color,
   onClick,
 }: {
   item: Lesson;
   col: number;
   total: number;
+  color: string;
   onClick: () => void;
 }) {
   const [h, m] = item.time_from.split(":").map(Number);
@@ -652,8 +944,9 @@ function Block({
   return (
     <button
       onClick={onClick}
-      className="absolute z-10 overflow-hidden rounded-r-lg border-l-4 border-accent bg-accent-soft px-2 py-1 text-left text-[10px] text-accent"
+      className="absolute z-10 overflow-hidden rounded-r-lg border-l-4 border-white/80 px-2 py-1 text-left text-[10px] font-medium text-white shadow-sm transition-opacity hover:opacity-85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
       style={{
+        backgroundColor: color,
         left: `calc(64px + ${col} * (100% - 64px) / ${total} + 3px)`,
         width: `calc((100% - 64px) / ${total} - 6px)`,
         top,

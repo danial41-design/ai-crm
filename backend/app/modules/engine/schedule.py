@@ -13,7 +13,7 @@ from datetime import date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -52,6 +52,25 @@ RETRY_DELAYS_MINUTES = (5, 15, 30, 30, 30, 30, 30, 30)
 MAX_DELIVERY_FAILURES = len(RETRY_DELAYS_MINUTES)
 
 
+async def try_acquire_queue_rebuild_lock(
+    session: AsyncSession, organization_id: UUID
+) -> bool:
+    """Claim an organization-local recovery lane without waiting.
+
+    Several Celery workers may wake up at nearly the same moment after a
+    restart.  A rebuild is a read-calculate-write operation, so two concurrent
+    copies can otherwise calculate the same first slot and overwrite one
+    another.  A transaction-scoped PostgreSQL advisory lock makes one copy the
+    owner; the other safely skips this pass and will see the committed queue on
+    its next poll.  Tests using another database keep deterministic behaviour.
+    """
+    bind = session.bind
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    key = int.from_bytes(organization_id.bytes[:8], byteorder="big", signed=True)
+    return bool(await session.scalar(select(func.pg_try_advisory_xact_lock(key))))
+
+
 @dataclass(frozen=True, slots=True)
 class InitialQueueForecast:
     """Whether the untouched queue fits before its earliest stage follow-up."""
@@ -72,7 +91,7 @@ def _initiative_minutes_between(
     *,
     active_hours: tuple[int, int] | None,
     timezone_name: str,
-) -> int:
+) -> UUID | None:
     """Count send-window minutes in a UTC interval, including overnight windows."""
     start_utc = as_utc(start_at)
     end_utc = as_utc(end_at)
@@ -270,6 +289,86 @@ async def first_touch_queue_slot(
     )
 
 
+async def compact_first_touch_queue(
+    session: AsyncSession,
+    organization: Organization,
+    *,
+    freed_at: datetime,
+    excluded_lead_id: UUID | None,
+    reason: str,
+) -> int:
+    """Close one vacant first-contact slot without disturbing other plans.
+
+    A failed WhatsApp lookup is terminal for that card.  Leaving its time in
+    the lane wastes a pacing window, whereas moving every lead by a fixed
+    random interval would scramble the queue.  We therefore move the next
+    autonomous first contact to the freed slot and preserve each subsequent
+    *existing* gap.  Broken/duplicate source slots receive the configured
+    minimum pause, so the operation also cannot create a new collision.
+    """
+    settings = read_autopilot_settings(organization.settings)
+    anchor = next_initiative_slot(
+        max(as_utc(freed_at), as_utc(utcnow())),
+        active_hours=settings.active_hours,
+        timezone_name=organization.timezone,
+    )
+    filters = [
+        Lead.organization_id == organization.id,
+        Lead.status == "OPEN",
+        Lead.ai_paused.is_(False),
+        Lead.contact_id.is_not(None),
+        LeadAutopilotState.first_touch_at.is_(None),
+        LeadAutopilotState.touch_status == PLANNED,
+        LeadAutopilotState.next_attempt_at.is_not(None),
+        LeadAutopilotState.schedule_source.not_in(("MANUAL", "MANUAL_NOW")),
+    ]
+    if excluded_lead_id is not None:
+        filters.append(Lead.id != excluded_lead_id)
+    rows = list(
+        (
+            await session.execute(
+                select(Lead, LeadAutopilotState)
+                .join(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
+                .where(*filters)
+                .order_by(
+                    LeadAutopilotState.next_attempt_at,
+                    LeadAutopilotState.scheduled_for,
+                    Lead.created_at,
+                    Lead.id,
+                )
+            )
+        ).all()
+    )
+    previous_original: datetime | None = None
+    previous_slot: datetime | None = None
+    next_lead_id: UUID | None = None
+    minimum_gap = timedelta(minutes=settings.send_pause_min_minutes)
+    for queued_lead, state in rows:
+        original = as_utc(state.next_attempt_at)
+        if previous_original is None:
+            slot = anchor
+            next_lead_id = queued_lead.id
+        else:
+            original_gap = original - previous_original
+            # The database may already contain duplicate timestamps.  Keep the
+            # original rhythm where it is sound, otherwise enforce the minimum
+            # configured gap instead of sending two messages together.
+            gap = max(minimum_gap, original_gap)
+            slot = next_initiative_slot(
+                previous_slot + gap,  # type: ignore[operator]
+                active_hours=settings.active_hours,
+                timezone_name=organization.timezone,
+            )
+        previous_original = original
+        previous_slot = slot
+        if state.scheduled_for != slot or state.next_attempt_at != slot:
+            state.scheduled_for = slot
+            state.next_attempt_at = slot
+            state.schedule_source = "QUEUE_COMPACTED"
+            record_event(session, state, "queue_compacted", reason=reason)
+    return next_lead_id
+
+
 async def schedule_new_first_touch(
     session: AsyncSession,
     lead: Lead,
@@ -356,6 +455,100 @@ async def schedule_new_first_touch(
     return state
 
 
+async def prioritize_touch(
+    session: AsyncSession,
+    lead: Lead,
+    stage: PipelineStage,
+    organization: Organization,
+) -> LeadAutopilotState:
+    """Make one due lead the next autonomous touch and pace the rest behind it.
+
+    This is deliberately a queue operation, not a direct message send.  The
+    worker still owns delivery, duplicate protection and working hours.  Human
+    dates are left alone; only autonomous planned work is moved.
+    """
+    current = as_utc(utcnow())
+    state = await ensure_state(session, lead, stage, now=current)
+    if lead.ai_paused:
+        raise ValueError("AI is paused for this lead")
+    if lead.status != "OPEN" or stage.type != "OPEN":
+        raise ValueError("Lead is not in an active stage")
+    if not read_stage_config(stage.settings).touch.enabled:
+        raise ValueError("Scheduled touches are disabled for this stage")
+
+    state.scheduled_for = current
+    state.next_attempt_at = current
+    state.schedule_source = "MANUAL_NOW"
+    state.last_touch_error = None
+    state.attention_required = False
+    state.attention_reason = None
+    state.touch_status = PLANNED
+    record_event(session, state, "priority_queued", reason="Пользователь назначил касание сейчас")
+
+    settings = read_autopilot_settings(organization.settings)
+    slot = next_initiative_slot(
+        current + timedelta(
+            minutes=random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
+        ),
+        active_hours=settings.active_hours,
+        timezone_name=organization.timezone,
+    )
+    rows = list(
+        (
+            await session.execute(
+                select(PipelineStage, LeadAutopilotState)
+                .join(Lead, Lead.id == LeadAutopilotState.lead_id)
+                .join(PipelineStage, PipelineStage.id == Lead.stage_id)
+                .where(
+                    Lead.organization_id == organization.id,
+                    Lead.id != lead.id,
+                    Lead.status == "OPEN",
+                    Lead.ai_paused.is_(False),
+                    LeadAutopilotState.touch_status == PLANNED,
+                    LeadAutopilotState.schedule_source.not_in(("MANUAL", "MANUAL_NOW")),
+                )
+                .order_by(LeadAutopilotState.next_attempt_at, LeadAutopilotState.scheduled_for, Lead.id)
+            )
+        ).all()
+    )
+    for queued_stage, queued in rows:
+        if queued_stage.type != "OPEN" or not read_stage_config(queued_stage.settings).touch.enabled:
+            continue
+        queued.scheduled_for = slot
+        queued.next_attempt_at = slot
+        queued.schedule_source = "QUEUE_REBUILD"
+        interval = random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
+        record_event(session, queued, "queue_shifted", reason="Приоритетное касание поставлено перед очередью")
+        slot = next_initiative_slot(
+            slot + timedelta(minutes=interval),
+            active_hours=settings.active_hours,
+            timezone_name=organization.timezone,
+        )
+    return state
+
+
+async def enqueue_touch(
+    session: AsyncSession,
+    lead: Lead,
+    stage: PipelineStage,
+    organization: Organization,
+) -> LeadAutopilotState:
+    """Return a lead to the tail of the first-contact queue without jumping it."""
+    state = await ensure_state(session, lead, stage)
+    if lead.ai_paused:
+        raise ValueError("AI is paused for this lead")
+    slot = await first_touch_queue_slot(session, organization, exclude_lead_id=lead.id)
+    state.scheduled_for = slot
+    state.next_attempt_at = slot
+    state.schedule_source = "MANUAL_QUEUE"
+    state.last_touch_error = None
+    state.attention_required = False
+    state.attention_reason = None
+    state.touch_status = PLANNED
+    record_event(session, state, "queued", reason="Пользователь вернул лид в конец очереди")
+    return state
+
+
 async def requeue_organization_touches(
     session: AsyncSession,
     organization: Organization,
@@ -372,6 +565,8 @@ async def requeue_organization_touches(
     Explicit future dates chosen by a person or supplied by a client stay intact;
     an already missed explicit date joins the recovery queue.
     """
+    if not await try_acquire_queue_rebuild_lock(session, organization.id):
+        return 0
     settings = read_autopilot_settings(organization.settings)
     if not settings.ai_enabled:
         return 0

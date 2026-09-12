@@ -20,6 +20,7 @@ from app.modules.leads.schemas import (
 )
 from app.modules.leads.service import (
     clear_lead_attention,
+    enqueue_lead_touch,
     create_client,
     get_first_touch_preview,
     create_lead,
@@ -29,6 +30,7 @@ from app.modules.leads.service import (
     get_lead_workspace,
     list_lead_touch_events,
     list_leads,
+    prioritize_lead_touch,
     move_lead,
     set_lead_ai_control,
     set_lead_touch_schedule,
@@ -105,6 +107,16 @@ async def set_touch_plan_route(
     lead_id: UUID, data: LeadTouchSchedule, actor: ActorDep, session: SessionDep
 ) -> dict[str, object]:
     return await set_lead_touch_schedule(session, actor, lead_id, data.scheduled_for)
+
+
+@router.post("/{lead_id}/touch-now", response_model=LeadTouchOut)
+async def touch_now_route(lead_id: UUID, actor: ActorDep, session: SessionDep) -> dict[str, object]:
+    return await prioritize_lead_touch(session, actor, lead_id)
+
+
+@router.post("/{lead_id}/touch-queue", response_model=LeadTouchOut)
+async def touch_queue_route(lead_id: UUID, actor: ActorDep, session: SessionDep) -> dict[str, object]:
+    return await enqueue_lead_touch(session, actor, lead_id)
 
 
 @router.get("/{lead_id}/touch-events", response_model=list[LeadTouchEventOut])

@@ -84,6 +84,7 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
   const [broadcasting, setBroadcasting] = useState(false);
   const [queue, setQueue] = useState<PendingAction[]>([]);
   const [busy, setBusy] = useState(false);
+  const [showingStuck, setShowingStuck] = useState(false);
   const [notice, setNotice] = useState<{ tone: "warn" | "danger" | "info"; text: string } | null>(null);
 
   const boards = useMemo(() => pipelines.filter((item) => item.entity_type === "lead"), [pipelines]);
@@ -103,6 +104,17 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
     [allRows, activePipelineId],
   );
 
+  // A touch is "stuck" only when the worker's concrete attempt time is more
+  // than ten minutes behind.  Scheduled future work, paused cards and completed
+  // conversations must never appear in this operational recovery list.
+  const stuckRows = useMemo(() => {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    return onBoard.filter((row) => {
+      const at = row.lead.next_touch_at ? new Date(row.lead.next_touch_at).getTime() : Number.NaN;
+      return Number.isFinite(at) && at < cutoff && !row.lead.ai_paused && ["PLANNED", "RETRY"].includes(row.lead.touch_status ?? "");
+    });
+  }, [onBoard]);
+
   // Chip counts come from the whole board, before the chip itself or the filter
   // panel narrows anything — a count that changed as you clicked through them
   // would tell you nothing about where your clients are.
@@ -118,9 +130,10 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
   );
 
   const filtered = useMemo(() => {
+    if (showingStuck) return sortRows(applyFilters(stuckRows, filters, query), sort);
     const scoped = onBoard.filter((row) => matchesQuick(row, quick, myMembershipId));
     return sortRows(applyFilters(scoped, filters, query), sort);
-  }, [onBoard, quick, myMembershipId, filters, query, sort]);
+  }, [onBoard, stuckRows, showingStuck, quick, myMembershipId, filters, query, sort]);
 
   // Paging is derived, not stored: any change to what is being paged through
   // resets to the first page without an effect that fights the render.
@@ -349,6 +362,13 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
         onConfigureFunnel={() => router.push("/onboarding")}
         onAskAI={openAI}
         onRefresh={() => void refresh()}
+        stuckCount={stuckRows.length}
+        showingStuck={showingStuck}
+        onShowStuck={() => {
+          setShowingStuck((current) => !current);
+          setView("list");
+          clearSelection();
+        }}
         filter={
           <ClientFilterButton
             filters={filters}
@@ -367,12 +387,13 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
       {view === "list" && hasFunnel && (
         <div className="flex flex-wrap items-center gap-2">
           <ClientsQuickFilters value={quick} counts={quickCounts} onChange={setQuick} />
-          {activeFilterCount > 0 && (
+          {(activeFilterCount > 0 || showingStuck) && (
             <button
               type="button"
               onClick={() => {
                 setFilters(EMPTY_FILTERS);
                 setQuick("current");
+                setShowingStuck(false);
               }}
               className="shrink-0 text-[12.5px] text-solid transition-colors hover:underline"
             >
