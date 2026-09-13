@@ -76,6 +76,7 @@ async def receive_node(state: OrchestratorState, config: RunnableConfig) -> dict
             "question": run.pending_task.question,
             "missing_fields": list(run.pending_task.missing_fields or []),
             "known_fields": dict(run.pending_task.known_fields or {}),
+            "detected_intent": run.pending_task.detected_intent,
         }
     return {
         "history": render_history(messages),

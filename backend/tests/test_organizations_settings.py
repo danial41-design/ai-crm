@@ -9,13 +9,17 @@ from pydantic import ValidationError
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
     OrganizationUpdate,
+    TelephonySettings,
     read_autopilot_settings,
+    read_telephony_settings,
     write_autopilot_settings,
+    write_telephony_settings,
 )
 from app.modules.organizations.service import (
     serialize_current,
     update_autopilot_settings,
     update_current,
+    update_telephony_settings,
 )
 from tests.test_engine import Fixture
 
@@ -53,6 +57,18 @@ def test_active_hours_outside_0_23_is_rejected() -> None:
 def test_unknown_keys_are_rejected_rather_than_silently_ignored() -> None:
     with pytest.raises(ValidationError):
         AutopilotOrgSettings.model_validate({"ai_enable": False})
+
+
+def test_telephony_ai_requires_the_voice_channel() -> None:
+    with pytest.raises(ValidationError, match="ai_enabled"):
+        TelephonySettings(enabled=False, ai_enabled=True)
+
+
+def test_telephony_settings_round_trip() -> None:
+    config = TelephonySettings(enabled=True, ai_enabled=True, outbound_number="+77010000000")
+    stored = write_telephony_settings({"unrelated": "kept"}, config)
+    assert stored["unrelated"] == "kept"
+    assert read_telephony_settings(stored) == config
 
 
 # --- read/write round-trip -----------------------------------------------------
@@ -94,6 +110,15 @@ async def test_update_autopilot_settings_persists_and_audits(fixture: Fixture) -
 async def test_serialize_current_includes_autopilot_settings(fixture: Fixture) -> None:
     out = serialize_current(fixture.organization)
     assert out["autopilot"] == AutopilotOrgSettings().model_dump(mode="json")
+    assert out["telephony"] == TelephonySettings().model_dump(mode="json")
+
+
+async def test_update_telephony_settings_persists(fixture: Fixture) -> None:
+    config = TelephonySettings(enabled=True, outbound_number="+77010000000")
+    result = await update_telephony_settings(fixture.session, fixture.actor, config)
+    assert result == config
+    await fixture.session.refresh(fixture.organization)
+    assert read_telephony_settings(fixture.organization.settings) == config
 
 
 async def test_owner_can_update_every_organization_profile_field(fixture: Fixture) -> None:

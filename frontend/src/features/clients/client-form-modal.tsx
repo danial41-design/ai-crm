@@ -302,6 +302,8 @@ export function ClientFormModal({
             the footer's submit button stays a descendant of the form, so Enter
             in any field submits and no `form=` cross-reference is needed. */}
         <div className="space-y-5">
+          {editing ? (
+            <>
           <Section title="Основная информация">
             <div className="grid gap-3.5 sm:grid-cols-2">
               <Field label="Фамилия">
@@ -474,6 +476,80 @@ export function ClientFormModal({
               />
             </label>
           </Section>
+            </>
+          ) : (
+            <>
+              <Section
+                title="Клиент"
+                hint="Укажите то, что известно сейчас. Остальные данные можно дополнить после ответа клиента или импорта."
+              >
+                <Field label="Имя или название компании *">
+                  <input
+                    value={firstName}
+                    onChange={(event) => setFirstName(event.target.value)}
+                    required
+                    maxLength={120}
+                    autoFocus
+                    placeholder="Иван Иванов или ТОО «Компания»"
+                    className={FIELD}
+                  />
+                </Field>
+              </Section>
+
+              <Section title="Контакты" hint="Номер WhatsApp нужен ИИ для первого касания.">
+                <ClientContactsEditor rows={contactRows} onChange={setContactRows} />
+              </Section>
+
+              <Section title="Воронка">
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <Field label="Этап *">
+                    <select
+                      value={stageId}
+                      onChange={(event) => setStageId(event.target.value)}
+                      required
+                      className={FIELD}
+                    >
+                      {stages.map((stage) => (
+                        <option key={stage.id} value={stage.id}>
+                          {stage.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+
+                  <Field label="Источник">
+                    <input
+                      value={source}
+                      onChange={(event) => setSource(event.target.value)}
+                      list="client-sources"
+                      placeholder="Импорт, сайт, Instagram"
+                      maxLength={120}
+                      className={FIELD}
+                    />
+                    <datalist id="client-sources">
+                      {sources.map((item) => (
+                        <option key={item} value={item} />
+                      ))}
+                    </datalist>
+                  </Field>
+                </div>
+              </Section>
+
+              <Section title="Примечание" hint="Например: ОКЭД, сфера бизнеса или важные детали для ИИ.">
+                <label className="block">
+                  <span className="sr-only">Примечание</span>
+                  <textarea
+                    value={notes}
+                    onChange={(event) => setNotes(event.target.value)}
+                    rows={3}
+                    maxLength={4000}
+                    placeholder="Чем занимается компания, откуда пришёл лид, что уже известно"
+                    className={`${FIELD} resize-y`}
+                  />
+                </label>
+              </Section>
+            </>
+          )}
 
           {(leadFields.length > 0 || contactFields.length > 0) && (
             <Section title="Дополнительные поля">

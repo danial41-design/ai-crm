@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.core.config import settings
 from app.core.context import ActorContext
 from app.modules.ai_agent.plan import (
@@ -18,8 +20,11 @@ from app.modules.ai_agent.plan import (
     missing_required_fields,
     normalize_plan,
 )
-from app.modules.ai_agent.provider import structured_response
+from app.modules.ai_agent.provider import AIProviderUnavailable, structured_response
 from app.modules.ai_agent.registry import REGISTRY, ToolDescriptor
+from app.modules.operator_intelligence.diagnostics import is_diagnostic_request
+from app.modules.operator_intelligence.product_guide import navigation_answer
+from app.modules.operator_intelligence.router import classify_request
 
 INSTRUCTIONS = """You plan CRM operations for a multi-tenant AI-first CRM.
 
@@ -31,6 +36,15 @@ Rules you must follow:
   entity ID). If you only know a phone number, email, or name, first use the relevant
   search tool (for example search_leads or search_contacts) to retrieve the real UUID.
 - Ask a clarification when the user's entity reference is ambiguous.
+- For a request to contact/touch a lead first or put them first in the touch queue,
+  use prioritize_lead_touch with the name, phone or email supplied by the user. This
+  atomic tool resolves the tenant lead itself; do not replace it with search_contacts.
+- To replace one lead with another in the queue, exchange their times, swap their
+  positions or "поменять время касаний обеих", use swap_lead_touch_slots. Pass the
+  two names, phones or emails exactly as the user supplied them. Never use move_lead
+  or calendar events for touch-queue operations.
+- When PENDING CLARIFICATION is present, preserve the original requested operation.
+  The new message supplies missing data; it is not a new standalone search request.
 - Prefer a single atomic tool over a sequence of writes. Never emulate a bulk operation
   with a loop of single-record writes; use the dedicated bulk tool.
 - Do not include organization, tenant, actor, permission or confirmation fields in
@@ -46,10 +60,7 @@ def visible_tools(actor: ActorContext) -> list[ToolDescriptor]:
         descriptor
         for descriptor in REGISTRY.values()
         if descriptor.enabled
-        and (
-            "*" in actor.permissions
-            or descriptor.required_permissions <= set(actor.permissions)
-        )
+        and ("*" in actor.permissions or descriptor.required_permissions <= set(actor.permissions))
     ]
 
 
@@ -82,6 +93,7 @@ def build_prompt(
             f"original request: {clarification_context.get('original_request')}\n"
             f"question asked: {clarification_context.get('question')}\n"
             f"still missing: {', '.join(clarification_context.get('missing_fields', [])) or '-'}\n"
+            f"original intent: {clarification_context.get('detected_intent') or '-'}\n"
             "The new user message is the answer to that question."
         )
     sections.append(f"USER MESSAGE:\n{message}")
@@ -94,6 +106,86 @@ async def plan_command(
     history: str = "",
     clarification_context: dict[str, Any] | None = None,
 ) -> PlanDraft:
+    # Product-navigation questions have exact, versioned answers. Route them
+    # before the semantic classifier: otherwise a word such as «добавить прайс»
+    # can be mistaken for a request to create a CRM service and open a HITL action.
+    if navigation_answer(message):
+        return PlanDraft(
+            intent="product_navigation",
+            confidence=1.0,
+            steps=[
+                {
+                    "step_id": "answer_navigation",
+                    "tool": "answer_crm_question",
+                    "arguments": {"question": message},
+                }
+            ],
+        )
+    if (
+        clarification_context
+        and clarification_context.get("detected_intent") == "touch_contact"
+        and message.strip()
+    ):
+        return PlanDraft(
+            intent="prioritize_lead_touch",
+            confidence=1.0,
+            steps=[
+                {
+                    "step_id": "prioritize_touch",
+                    "tool": "prioritize_lead_touch",
+                    "arguments": {"query": message.strip()},
+                }
+            ],
+        )
+    # Normal routing is semantic and uses the bounded conversation. The keyword
+    # matcher exists only so diagnostics still work during an AI-provider outage.
+    try:
+        route = await classify_request(message, history, structured_response)
+    except (AIProviderUnavailable, ValueError, RuntimeError):
+        if is_diagnostic_request(message):
+            return PlanDraft(
+                intent="autopilot_diagnosis",
+                confidence=1.0,
+                steps=[
+                    {
+                        "step_id": "diagnose",
+                        "tool": "diagnose_autopilot",
+                        "arguments": {"question": message},
+                    }
+                ],
+            )
+        raise
+    diagnostic_intents = {
+        "AUTOPILOT_SCHEDULE": "Ближайшие касания и очередь",
+        "AUTOPILOT_DIAGNOSIS": "Диагностика автопилота",
+        "MESSAGE_EXPLANATION": "Объяснение сообщения и prompt",
+    }
+    if route.intent in diagnostic_intents and route.confidence >= 0.55:
+        return PlanDraft(
+            intent=route.intent.casefold(),
+            confidence=route.confidence,
+            steps=[
+                {
+                    "step_id": "diagnose",
+                    "tool": "diagnose_autopilot",
+                    "arguments": {"question": f"{diagnostic_intents[route.intent]}. {message}"},
+                }
+            ],
+        )
+    if route.intent == "GENERAL_CONVERSATION" and route.confidence >= 0.55:
+        return PlanDraft(
+            intent="general_conversation",
+            confidence=route.confidence,
+            steps=[
+                {
+                    "step_id": "answer",
+                    "tool": "answer_crm_question",
+                    "arguments": {
+                        "question": f"История:\n{history[-5000:]}\n\nСообщение:\n{message}"
+                    },
+                }
+            ],
+        )
     descriptors = visible_tools(actor)
     raw = await structured_response(
         instructions=(
@@ -127,8 +219,7 @@ def gate_plan(actor: ActorContext, draft: PlanDraft) -> tuple[Plan | None, dict[
     if draft.confidence < settings.ai_min_confidence:
         return None, {
             "question": (
-                "Я не уверен, что правильно понял запрос. "
-                "Опишите, пожалуйста, задачу подробнее."
+                "Я не уверен, что правильно понял запрос. Опишите, пожалуйста, задачу подробнее."
             ),
             "missing_fields": [],
         }
@@ -149,6 +240,27 @@ def gate_plan(actor: ActorContext, draft: PlanDraft) -> tuple[Plan | None, dict[
                 + ". Уточните их, пожалуйста."
             ),
             "missing_fields": sorted(missing),
+        }
+
+    invalid: list[str] = []
+    for step in draft.steps:
+        descriptor = REGISTRY.get(step.tool)
+        if descriptor is None:
+            continue
+        try:
+            descriptor.input_model.model_validate(step.arguments)
+        except ValidationError as exc:
+            invalid.extend(
+                f"{step.tool}.{'.'.join(str(part) for part in error['loc'])}"
+                for error in exc.errors(include_url=False)
+            )
+    if invalid:
+        return None, {
+            "question": (
+                "Не удалось однозначно определить объект операции. Укажите точное "
+                "название, телефон или email — изменения пока не применялись."
+            ),
+            "missing_fields": sorted(set(invalid)),
         }
 
     plan = normalize_plan(draft)

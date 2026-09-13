@@ -13,6 +13,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -31,6 +32,8 @@ from app.models import (
     KnowledgeDelivery,
     KnowledgeStatus,
     Lead,
+    LeadAutopilotState,
+    Organization,
     OrganizationMembership,
     Pipeline,
     PipelineStage,
@@ -40,6 +43,7 @@ from app.models import (
 )
 from app.modules.ai_agent.registry import ToolDescriptor
 from app.modules.hitl.policies import BULK_MAX_ENTITIES, BULK_SAMPLE_SIZE, redact
+from app.shared.time import as_utc
 
 #: Tool-name suffix -> (model, argument key holding the identifier).
 ENTITY_TARGETS: dict[str, tuple[type[DeclarativeBase], str]] = {
@@ -134,6 +138,16 @@ def _uuid(value: Any) -> UUID:
     return value if isinstance(value, UUID) else UUID(str(value))
 
 
+async def _tenant_local_time(
+    session: AsyncSession, actor: ActorContext, value: Any
+) -> str | None:
+    if value is None:
+        return None
+    organization = await session.get(Organization, actor.organization_id)
+    timezone_name = organization.timezone if organization else "UTC"
+    return as_utc(value).astimezone(ZoneInfo(timezone_name)).isoformat()
+
+
 async def build_preview(
     session: AsyncSession,
     actor: ActorContext,
@@ -143,6 +157,10 @@ async def build_preview(
     key = descriptor.key
     if key in {"move_lead", "move_deal"}:
         return await _move_preview(session, actor, key, arguments)
+    if key == "prioritize_lead_touch":
+        return await _prioritize_touch_preview(session, actor, arguments)
+    if key == "swap_lead_touch_slots":
+        return await _swap_touch_slots_preview(session, actor, arguments)
     if key in {"bulk_move_leads", "bulk_update_leads", "bulk_delete_leads"}:
         return await _bulk_lead_preview(session, actor, key, arguments)
     if key == "bulk_send_messages":
@@ -166,6 +184,115 @@ async def build_preview(
     return PreviewPlan(summary={"action": key, "operation": "execute", "target": redact(arguments)})
 
 
+async def _prioritize_touch_preview(
+    session: AsyncSession, actor: ActorContext, arguments: dict[str, Any]
+) -> PreviewPlan:
+    from app.modules.leads.service import resolve_lead_for_touch_query
+
+    lead = await resolve_lead_for_touch_query(session, actor, str(arguments["query"]))
+    state = (
+        await session.execute(
+            select(LeadAutopilotState).where(
+                LeadAutopilotState.organization_id == actor.organization_id,
+                LeadAutopilotState.lead_id == lead.id,
+            )
+        )
+    ).scalar_one_or_none()
+    queued_count = len(
+        list(
+            (
+                await session.execute(
+                    select(LeadAutopilotState.id)
+                    .join(Lead, Lead.id == LeadAutopilotState.lead_id)
+                    .where(
+                        Lead.organization_id == actor.organization_id,
+                        Lead.id != lead.id,
+                        Lead.status == "OPEN",
+                        Lead.ai_paused.is_(False),
+                        LeadAutopilotState.touch_status == "PLANNED",
+                        LeadAutopilotState.schedule_source.not_in(("MANUAL", "MANUAL_NOW")),
+                    )
+                )
+            ).scalars()
+        )
+    )
+    return PreviewPlan(
+        summary={
+            "action": f"Поставить «{lead.title}» первым в очередь касаний",
+            "operation": "prioritize_touch",
+            "lead": {"id": str(lead.id), "title": lead.title},
+            "current_next_attempt_at": await _tenant_local_time(
+                session,
+                actor,
+                state.next_attempt_at if state else None,
+            ),
+            "remaining_queue_to_repace": queued_count,
+        },
+        affected_count=queued_count + 1,
+        affected_entities=[{"type": "lead", **entity_revision(lead)}],
+        warnings=[
+            "После подтверждения лид станет следующим, а остальные автоматические "
+            "касания будут сдвинуты с сохранением интервалов."
+        ],
+    )
+
+
+async def _swap_touch_slots_preview(
+    session: AsyncSession, actor: ActorContext, arguments: dict[str, Any]
+) -> PreviewPlan:
+    from app.modules.leads.service import resolve_lead_for_touch_query
+
+    first = await resolve_lead_for_touch_query(session, actor, str(arguments["first_query"]))
+    second = await resolve_lead_for_touch_query(session, actor, str(arguments["second_query"]))
+    if first.id == second.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Для обмена нужны два разных лида")
+    states = {
+        state.lead_id: state
+        for state in (
+            await session.execute(
+                select(LeadAutopilotState).where(
+                    LeadAutopilotState.organization_id == actor.organization_id,
+                    LeadAutopilotState.lead_id.in_((first.id, second.id)),
+                )
+            )
+        ).scalars()
+    }
+    first_state, second_state = states.get(first.id), states.get(second.id)
+    if (
+        first_state is None
+        or second_state is None
+        or first_state.next_attempt_at is None
+        or second_state.next_attempt_at is None
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "У одного из лидов нет назначенного следующего касания",
+        )
+    first_time = await _tenant_local_time(session, actor, first_state.next_attempt_at)
+    second_time = await _tenant_local_time(session, actor, second_state.next_attempt_at)
+    return PreviewPlan(
+        summary={
+            "action": f"Поменять местами касания «{first.title}» и «{second.title}»",
+            "operation": "swap_touch_slots",
+            "changes": [
+                {
+                    "lead": first.title,
+                    "from": first_time,
+                    "to": second_time,
+                },
+                {
+                    "lead": second.title,
+                    "from": second_time,
+                    "to": first_time,
+                },
+            ],
+        },
+        affected_count=2,
+        affected_entities=[
+            {"type": "lead", **entity_revision(first)},
+            {"type": "lead", **entity_revision(second)},
+        ],
+    )
 async def _move_preview(
     session: AsyncSession, actor: ActorContext, key: str, arguments: dict[str, Any]
 ) -> PreviewPlan:

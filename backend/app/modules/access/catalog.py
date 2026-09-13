@@ -201,6 +201,7 @@ MENU: list[dict[str, str]] = [
     {"key": "tasks", "label": "Задачи", "permission": "tasks.read"},
     {"key": "clients", "label": "Клиенты", "permission": "leads.read"},
     {"key": "messages", "label": "Сообщения", "permission": "messages.read"},
+    {"key": "calls", "label": "Звонки", "permission": "leads.read"},
     {"key": "groups", "label": "Группы", "permission": "integrations.read"},
     {"key": "teachers", "label": "Педагоги", "permission": "teachers.read"},
     {"key": "finance", "label": "Финансы", "permission": "finance.read"},
@@ -245,6 +246,7 @@ def has_admin_access(permissions: frozenset[str] | set[str]) -> bool:
 SECTION_ROUTERS: dict[str, tuple[str, ...]] = {
     "/access": ("access",),
     "/analytics": ("analytics",),
+    "/calls": ("calls",),
     "/finance": ("finance",),
     "/leads": ("clients", "leads"),
     "/lessons": ("lessons",),
@@ -342,7 +344,7 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         "manager", "Менеджер", "Клиенты, продажи, сообщения и AI", "briefcase", 500,
-        ["ai", "analytics", "clients", "messages", "tasks", "leads"],
+        ["ai", "analytics", "clients", "messages", "calls", "tasks", "leads"],
         _MANAGER,
     ),
     Template(
@@ -363,7 +365,15 @@ TEMPLATES: list[Template] = [
     # Deliberately empty: «Настроить вручную» is the absence of a preset, and an
     # empty `menu_items` here reads as "not narrowed" only because a role with no
     # permissions opens nothing anyway.
-    Template("custom", "Настроить вручную", "Создать собственную конфигурацию", "sliders", 100, [], set()),
+    Template(
+        "custom",
+        "Настроить вручную",
+        "Создать собственную конфигурацию",
+        "sliders",
+        100,
+        [],
+        set(),
+    ),
 ]
 
 TEMPLATE_KEYS = frozenset(template.key for template in TEMPLATES)

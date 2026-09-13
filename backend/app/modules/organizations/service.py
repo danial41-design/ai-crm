@@ -11,10 +11,13 @@ from app.models import Organization
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
     OrganizationUpdate,
+    TelephonySettings,
     WorkspaceProfile,
     read_autopilot_settings,
+    read_telephony_settings,
     read_workspace_profile,
     write_autopilot_settings,
+    write_telephony_settings,
     write_workspace_profile,
 )
 from app.shared.audit import add_audit
@@ -71,6 +74,29 @@ async def update_autopilot_settings(
         old_values=before.model_dump(mode="json"),
         new_values=config.model_dump(mode="json"),
         reason="Updated autopilot settings",
+    )
+    await session.commit()
+    return config
+
+
+async def update_telephony_settings(
+    session: AsyncSession, actor: ActorContext, config: TelephonySettings
+) -> TelephonySettings:
+    actor.require("organization.update")
+    organization = await session.get(Organization, actor.organization_id)
+    if organization is None:
+        raise ValueError("organization not found")
+    before = read_telephony_settings(organization.settings)
+    organization.settings = write_telephony_settings(organization.settings, config)
+    add_audit(
+        session,
+        actor,
+        action="organization.telephony_settings_update",
+        entity_type="organization",
+        entity_id=organization.id,
+        old_values=before.model_dump(mode="json"),
+        new_values=config.model_dump(mode="json"),
+        reason="Updated telephony settings",
     )
     await session.commit()
     return config
@@ -208,6 +234,7 @@ async def claim_send_slot(session: AsyncSession, organization: Organization) -> 
 
 def serialize_current(organization: Organization) -> dict[str, Any]:
     autopilot = read_autopilot_settings(organization.settings)
+    telephony = read_telephony_settings(organization.settings)
     return {
         "id": str(organization.id),
         "name": organization.name,
@@ -218,5 +245,6 @@ def serialize_current(organization: Organization) -> dict[str, Any]:
         "business_type": organization.business_type,
         "ai_sender_name": autopilot.sender_name,
         "autopilot": autopilot.model_dump(mode="json"),
+        "telephony": telephony.model_dump(mode="json"),
         "workspace_profile": read_workspace_profile(organization.settings),
     }

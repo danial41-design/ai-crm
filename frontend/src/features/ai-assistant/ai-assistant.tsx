@@ -1,8 +1,9 @@
 "use client";
 
-import { Bot, CheckCircle2, Loader2, Minus, Paperclip, Plus, Send, ShieldAlert, Wrench, XCircle } from "lucide-react";
+import { Bot, Loader2, Minus, Paperclip, Plus, Send, ShieldAlert } from "lucide-react";
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 import { PendingActionModal } from "@/components/pending-action-modal";
+import { useSession } from "@/components/layout/session";
 import { api, readExecutionStream, type ServerEvent } from "@/lib/api";
 import type { CommandResult, PendingAction } from "@/lib/contracts";
 
@@ -27,17 +28,6 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
-function importPending(response: ImportPreviewResponse): PendingAction {
-  return {
-    id: response.pending_action_id,
-    version: response.expected_version,
-    toolKey: "apply_contacts_import",
-    riskLevel: "BULK",
-    preview: response.preview,
-    warnings: response.warnings,
-  };
-}
-
 type ChatMessage = {
   id: string;
   role: "assistant" | "user";
@@ -46,6 +36,10 @@ type ChatMessage = {
 };
 type Progress = { id: number; label: string; state: "active" | "done" | "error" };
 type ImportSetup = { file: File; businessContext?: string };
+
+const FIRST_OPEN_MESSAGE =
+  "Что сделать в CRM? Для изменений я покажу точный preview. Можно приложить CSV или Excel (.xlsx) со " +
+  "списком клиентов (значок скрепки). Перед импортом я уточню основной промпт и безопасный график касаний.";
 
 function pendingFrom(result: CommandResult): PendingAction | null {
   const step = result.results?.findLast((item) => item.result.status === "confirmation_required");
@@ -100,16 +94,9 @@ function messageTime(value: number): string {
 }
 
 export function AIAssistant({ className = "", compact = false, initialDraft = "" }: { className?: string; compact?: boolean; initialDraft?: string }) {
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    {
-      id: "welcome",
-      role: "assistant",
-      text:
-        "Что сделать в CRM? Для изменений я покажу точный preview. Можно приложить CSV или Excel (.xlsx) со " +
-        "списком клиентов (значок скрепки). Перед импортом я уточню основной промпт и безопасный график касаний.",
-      createdAt: Date.now(),
-    },
-  ]);
+  const { me } = useSession();
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [showFirstOpenSuggestions, setShowFirstOpenSuggestions] = useState(false);
   const [progress, setProgress] = useState<Progress[]>([]);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [conversationId, setConversationId] = useState<string>();
@@ -126,37 +113,50 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
   // The backend already keeps every command and reply (AIConversation /
   // AIConversationMessage); only the panel's own React state was ephemeral, so a
   // page reload looked like the conversation had vanished. Restore the most
-  // recent conversation once on mount instead of always starting from the
-  // welcome message.
+  // recent conversation once the signed-in user is known. The introduction is
+  // an onboarding message, not a greeting that should reappear on every open.
   useEffect(() => {
+    if (!me) return;
+    let active = true;
     void (async () => {
       try {
         const conversations = await api<Array<{ id: string; updated_at: string }>>(
           "/ai/conversations",
         );
         const latest = conversations[0];
-        if (!latest) return;
-        const history = await api<
-          Array<{ id: string; role: "user" | "assistant"; content: string; created_at: string }>
-        >(`/ai/conversations/${latest.id}/messages`);
-        if (history.length === 0) return;
-        setConversationId(latest.id);
-        setMessages(
-          history.map((item) => ({
-            id: item.id,
-            role: item.role,
-            text: item.content,
-            createdAt: new Date(item.created_at).getTime(),
-          })),
-        );
+        if (latest) {
+          const history = await api<
+            Array<{ id: string; role: "user" | "assistant"; content: string; created_at: string }>
+          >(`/ai/conversations/${latest.id}/messages`);
+          if (history.length > 0) {
+            if (!active) return;
+            setConversationId(latest.id);
+            setMessages(
+              history.map((item) => ({
+                id: item.id,
+                role: item.role,
+                text: item.content,
+                createdAt: new Date(item.created_at).getTime(),
+              })),
+            );
+            return;
+          }
+        }
+
+        const firstOpenKey = `iflow-ai-operator-intro:v1:${me.organization_id}:${me.user_id}`;
+        if (!localStorage.getItem(firstOpenKey) && active) {
+          // Mark it when it is shown: closing the drawer is enough to complete
+          // onboarding, and reopening it must not turn into a repeated ad.
+          localStorage.setItem(firstOpenKey, "seen");
+          setMessages([{ id: "welcome", role: "assistant", text: FIRST_OPEN_MESSAGE, createdAt: Date.now() }]);
+          setShowFirstOpenSuggestions(true);
+        }
       } catch {
-        // No prior conversation, or it failed to load — the welcome message
-        // already covers that case, so this is silently non-fatal.
+        // The operator remains usable even if the optional history fails.
       }
     })();
-    // Runs once per mount: restoring history must not re-fire on later state
-    // changes (e.g. every new message would otherwise re-trigger the fetch).
-  }, []);
+    return () => { active = false; };
+  }, [me]);
 
   useEffect(() => {
     conversationEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -166,6 +166,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
     event.preventDefault();
     const message = String(new FormData(event.currentTarget).get("message") ?? "").trim();
     if (!message || busy) return;
+    setShowFirstOpenSuggestions(false);
     event.currentTarget.reset();
     setMessages((current) => [
       ...current,
@@ -373,7 +374,10 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
   }
 
   return (
-    <section className={`flex min-h-0 flex-col ${className}`} aria-label="AI assistant">
+    <section
+      className={`grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] ${className}`}
+      aria-label="AI assistant"
+    >
       <div className="flex items-center gap-3 border-b border-line p-4">
         <span className="grid h-10 w-10 place-items-center rounded-xl bg-solid text-solid-fg">
           <Bot size={20} />
@@ -383,7 +387,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
           <p className="text-[11px] text-muted">Tenant-aware · RBAC · HITL</p>
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
         <div className="space-y-3">
           {messages.map((message) => (
             <div
@@ -519,28 +523,7 @@ export function AIAssistant({ className = "", compact = false, initialDraft = ""
             </section>
           )}
         </div>
-        {progress.length > 0 && (
-          <div className="mt-4 rounded-xl border border-line bg-subtle p-3">
-            <p className="mb-2 text-xs font-bold uppercase tracking-wide text-muted">
-              Execution stream
-            </p>
-            {progress.map((item) => (
-              <div key={item.id} className="flex items-center gap-2 py-1 text-xs">
-                {item.state === "active" ? (
-                  <Loader2 className="animate-spin text-warn" size={14} />
-                ) : item.state === "error" ? (
-                  <XCircle className="text-danger" size={14} />
-                ) : item.label.includes("Выполняется") || item.label.includes("Готово") ? (
-                  <Wrench className="text-accent" size={14} />
-                ) : (
-                  <CheckCircle2 className="text-accent" size={14} />
-                )}
-                <span>{item.label}</span>
-              </div>
-            ))}
-          </div>
-        )}
-        {!compact && messages.length === 1 && (
+        {!compact && showFirstOpenSuggestions && (
           <div className="mt-5 grid gap-2">
             {[
               "Покажи мои горячие лиды",

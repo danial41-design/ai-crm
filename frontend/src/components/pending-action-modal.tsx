@@ -2,6 +2,7 @@
 
 import { AlertTriangle, ArrowRight, Check, Loader2, MessageSquareText, X } from "lucide-react";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "@/lib/api";
 import type { PendingAction } from "@/lib/contracts";
 
@@ -27,16 +28,51 @@ const fieldLabels: Record<string, string> = {
   body: "Сообщение",
   channel: "Канал",
   count: "Количество",
+  current_next_attempt_at: "Текущее касание",
+  changes: "Изменения",
   entity: "Карточка",
   from: "Откуда",
   operation: "Операция",
+  remaining_queue_to_repace: "Остальных лидов в очереди",
   reason: "Причина",
   target: "Объект",
   to: "Куда",
 };
 
+const operationLabels: Record<string, string> = {
+  bulk: "Массовое изменение",
+  bulk_delete: "Массовое удаление",
+  create: "Создание",
+  execute: "Выполнение действия",
+  move: "Перемещение карточки",
+  prioritize_touch: "Поставить первым в очередь касаний",
+  send: "Отправка сообщения",
+  swap_touch_slots: "Перестановка касаний",
+  update: "Изменение данных",
+};
+
 function readableLabel(key: string) {
   return fieldLabels[key] ?? key.replaceAll("_", " ");
+}
+
+function readableValue(key: string, value: unknown) {
+  if (key === "operation" && typeof value === "string") {
+    return operationLabels[value] ?? value.replaceAll("_", " ");
+  }
+  return String(value);
+}
+
+function formattedDateTime(value: unknown) {
+  if (typeof value !== "string" || !value) return "Не назначено";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function GenericPreview({ preview }: { preview: PreviewRecord }) {
@@ -50,7 +86,7 @@ function GenericPreview({ preview }: { preview: PreviewRecord }) {
                 .filter(([nestedKey]) => !nestedKey.endsWith("_id") && nestedKey !== "type")
                 .map(([, nestedValue]) => String(nestedValue))
                 .join(" · ")
-            : String(value);
+            : readableValue(key, value);
         if (!displayed || key.endsWith("_id")) return null;
         return (
           <div key={key} className="grid gap-1 py-3 sm:grid-cols-[120px_1fr]">
@@ -68,6 +104,59 @@ function PreviewDetails({ action }: { action: PendingAction }) {
   const entity = record(preview.entity);
   const from = record(preview.from);
   const to = record(preview.to);
+
+  if (action.toolKey === "swap_lead_touch_slots") {
+    const changes = Array.isArray(preview.changes)
+      ? (preview.changes as unknown[]).map(record)
+      : [];
+    return (
+      <div className="mt-4 space-y-3">
+        <p className="text-[11px] font-bold uppercase tracking-wide text-muted">
+          Перестановка касаний
+        </p>
+        {changes.map((change, index) => (
+          <div key={`${text(change.lead)}-${index}`} className="rounded-xl border border-line bg-subtle p-4">
+            <p className="break-words text-[14px] font-bold text-heading">{text(change.lead)}</p>
+            <div className="mt-3 grid items-center gap-2 sm:grid-cols-[1fr_auto_1fr]">
+              <div className="rounded-lg border border-line bg-panel p-3">
+                <p className="text-[11px] text-muted">Было</p>
+                <p className="mt-1 text-[13px] font-semibold text-fg">
+                  {formattedDateTime(change.from)}
+                </p>
+              </div>
+              <ArrowRight className="mx-auto rotate-90 text-muted sm:rotate-0" size={18} />
+              <div className="rounded-lg border border-accent-border bg-accent-soft p-3">
+                <p className="text-[11px] text-muted">Станет</p>
+                <p className="mt-1 text-[13px] font-semibold text-heading">
+                  {formattedDateTime(change.to)}
+                </p>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (action.toolKey === "prioritize_lead_touch") {
+    const lead = record(preview.lead);
+    return (
+      <div className="mt-4 rounded-xl border border-line bg-subtle p-4">
+        <p className="text-[11px] font-bold uppercase tracking-wide text-muted">
+          Первое касание в очереди
+        </p>
+        <p className="mt-1 break-words text-[16px] font-bold text-heading">
+          {text(lead.title, "Лид без названия")}
+        </p>
+        <p className="mt-3 text-[13px] text-fg">
+          Текущее время: {formattedDateTime(preview.current_next_attempt_at)}
+        </p>
+        <p className="mt-1 text-[12px] text-muted">
+          Остальная очередь будет рассчитана заново: {String(preview.remaining_queue_to_repace ?? 0)} лидов.
+        </p>
+      </div>
+    );
+  }
 
   if (action.toolKey === "move_lead" || action.toolKey === "move_deal") {
     return (
@@ -231,16 +320,16 @@ export function PendingActionModal({
     }
   }
 
-  return (
+  const modal = (
     <div
-      className="fixed inset-0 z-[70] grid place-items-center bg-black/55 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-black/55 p-3 backdrop-blur-sm sm:p-5"
       role="presentation"
     >
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="hitl-title"
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-panel shadow-raised"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-raised sm:max-h-[calc(100dvh-2.5rem)]"
       >
         <div className="flex items-start justify-between gap-3 border-b border-line p-5">
           <div className="flex gap-3">
@@ -266,7 +355,7 @@ export function PendingActionModal({
           </button>
         </div>
 
-        <div className="max-h-[55vh] overflow-auto p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5">
           <p className="text-[13px] text-muted">
             {isMove
               ? "Проверьте этапы перед применением. После подтверждения карточка будет перемещена."
@@ -316,4 +405,5 @@ export function PendingActionModal({
       </section>
     </div>
   );
+  return typeof document === "undefined" ? null : createPortal(modal, document.body);
 }

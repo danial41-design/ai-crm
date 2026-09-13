@@ -27,8 +27,10 @@ from app.models import (
     AIPendingTask,
     AIToolExecution,
     Base,
+    Contact,
     ExecutionState,
     Lead,
+    LeadAutopilotState,
     Organization,
     OrganizationMembership,
     PendingAction,
@@ -44,6 +46,7 @@ from app.modules.ai_agent import composer, planner
 from app.modules.ai_agent.clarification import expire_pending_tasks, open_pending_task
 from app.modules.ai_agent.conversations import list_messages
 from app.modules.ai_agent.executions import list_tool_executions, load_execution
+from app.modules.ai_agent.executor import confirm_and_execute, invoke_tool
 from app.modules.ai_agent.orchestrator import run_command
 from app.modules.ai_agent.plan import (
     FailurePolicy,
@@ -54,7 +57,9 @@ from app.modules.ai_agent.plan import (
 from app.modules.ai_agent.provider import AIProviderUnavailable
 from app.modules.ai_agent.registry import REGISTRY
 from app.modules.ai_agent.stream import execution_events
-from app.shared.time import utcnow
+from app.modules.operator_intelligence.router import classify_request
+from app.modules.pipelines.stage_config import StageConfig, write_stage_config
+from app.shared.time import as_utc, utcnow
 
 
 async def make_session() -> tuple[AsyncSession, AsyncEngine]:
@@ -172,7 +177,9 @@ class Fixture:
 def stub_planner(monkeypatch: pytest.MonkeyPatch, draft: dict[str, Any]) -> None:
     """Replace only the model call; every server-side gate still runs."""
 
-    async def fake(**_: Any) -> dict[str, Any]:
+    async def fake(**kwargs: Any) -> dict[str, Any]:
+        if kwargs.get("name") == "ai_operator_intent":
+            return {"intent": "CRM_OPERATION", "confidence": 0.99}
         return draft
 
     monkeypatch.setattr(planner, "structured_response", fake)
@@ -259,6 +266,57 @@ def test_missing_required_fields_are_detected_not_defaulted() -> None:
     assert "target_pipeline_id" in missing
 
 
+def test_invalid_model_placeholder_ids_become_clarification() -> None:
+    draft = PlanDraft.model_validate(
+        {
+            "intent": "move_lead",
+            "confidence": 0.95,
+            "steps": [
+                {
+                    "step_id": "bad",
+                    "tool": "move_lead",
+                    "arguments": {
+                        "lead_id": "silikat_stroy_lead_uuid",
+                        "target_pipeline_id": "next_pipeline_id",
+                        "target_stage_id": "next_stage_id",
+                        "reason": "Поменять очередь касаний",
+                    },
+                }
+            ],
+        }
+    )
+    plan, clarification = planner.gate_plan(
+        actor_for(uuid4(), uuid4(), uuid4()),
+        draft,
+    )
+    assert plan is None
+    assert clarification is not None
+    assert "изменения пока не применялись" in clarification["question"].lower()
+
+
+@pytest.mark.asyncio
+async def test_imperative_touch_request_cannot_route_as_read_only_schedule() -> None:
+    async def wrong_schedule_classifier(**_: Any) -> dict[str, Any]:
+        return {"intent": "AUTOPILOT_SCHEDULE", "confidence": 0.8}
+
+    route = await classify_request(
+        "хочу коснуться силикат строй первым",
+        "",
+        wrong_schedule_classifier,
+    )
+    assert route.intent == "CRM_OPERATION"
+
+
+@pytest.mark.asyncio
+async def test_product_navigation_cannot_be_misplanned_as_a_service_creation() -> None:
+    draft = await planner.plan_command(
+        actor_for(uuid4(), uuid4(), uuid4()),
+        "где вообще добавлять базу знаний",
+    )
+    assert [step.tool for step in draft.steps] == ["answer_crm_question"]
+    assert draft.intent == "product_navigation"
+
+
 # --- clarification ---------------------------------------------------------------
 
 
@@ -323,9 +381,7 @@ async def test_model_clarification_is_persisted_and_resumable(
         assert task is not None and task.state == PendingTaskState.OPEN
 
         stub_planner(monkeypatch, fixture.move_draft())
-        second = await run_command(
-            fixture.session, fixture.actor, "в этап Won", conversation_id
-        )
+        second = await run_command(fixture.session, fixture.actor, "в этап Won", conversation_id)
         assert second["status"] == "confirmation_required"
         await fixture.session.refresh(task)
         assert task.state == PendingTaskState.RESOLVED
@@ -374,6 +430,135 @@ async def test_expired_clarification_is_not_resumed(monkeypatch: pytest.MonkeyPa
 
 
 # --- execution and HITL routing --------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_prioritize_touch_by_phone_waits_for_confirmation() -> None:
+    fixture = await Fixture().setup()
+    try:
+        contact = Contact(
+            organization_id=fixture.actor.organization_id,
+            first_name="СТЕФАНОВИЧ ВЛАДИСЛАВ",
+            phone="77078143593",
+            whatsapp="77078143593",
+            custom_data={},
+        )
+        fixture.session.add(contact)
+        await fixture.session.flush()
+        fixture.lead.contact_id = contact.id
+        fixture.new_stage.settings = write_stage_config(
+            fixture.new_stage.settings,
+            StageConfig(goal="Заинтересовать клиента"),
+        )
+        await fixture.session.commit()
+
+        planned = await invoke_tool(
+            fixture.session,
+            fixture.actor,
+            "prioritize_lead_touch",
+            {"query": "77078143593"},
+        )
+        assert planned["status"] == "confirmation_required"
+        assert "First lead" in planned["preview"]["action"]
+        state_count = await fixture.session.scalar(
+            select(func.count()).select_from(LeadAutopilotState)
+        )
+        assert state_count == 0
+
+        await confirm_and_execute(
+            fixture.session,
+            fixture.actor,
+            UUID(planned["pending_action_id"]),
+            planned["expected_version"],
+        )
+        state = await fixture.session.scalar(
+            select(LeadAutopilotState).where(LeadAutopilotState.lead_id == fixture.lead.id)
+        )
+        assert state is not None
+        assert state.schedule_source == "MANUAL_NOW"
+        assert state.next_attempt_at is not None
+    finally:
+        await fixture.close()
+
+
+@pytest.mark.asyncio
+async def test_swap_touch_slots_is_atomic_and_waits_for_confirmation() -> None:
+    fixture = await Fixture().setup()
+    try:
+        first_contact = Contact(
+            organization_id=fixture.actor.organization_id,
+            first_name="GLOBAL TAS",
+            phone="77057005183",
+            custom_data={},
+        )
+        second_contact = Contact(
+            organization_id=fixture.actor.organization_id,
+            first_name="СИЛИКАТ СТРОЙ",
+            phone="77058510022",
+            custom_data={},
+        )
+        fixture.session.add_all([first_contact, second_contact])
+        await fixture.session.flush()
+        fixture.lead.title = 'ТОО "GLOBAL TAS"'
+        fixture.lead.contact_id = first_contact.id
+        second_lead = Lead(
+            organization_id=fixture.actor.organization_id,
+            pipeline_id=fixture.pipeline.id,
+            stage_id=fixture.new_stage.id,
+            contact_id=second_contact.id,
+            title='ТОО "СИЛИКАТ СТРОЙ"',
+            custom_data={},
+        )
+        fixture.session.add(second_lead)
+        await fixture.session.flush()
+        early, late = utcnow() + timedelta(minutes=8), utcnow() + timedelta(minutes=32)
+        first_state = LeadAutopilotState(
+            organization_id=fixture.actor.organization_id,
+            lead_id=fixture.lead.id,
+            stage_id=fixture.new_stage.id,
+            scheduled_for=early,
+            next_attempt_at=early,
+            touch_status="PLANNED",
+            schedule_source="QUEUE_REBUILD",
+        )
+        second_state = LeadAutopilotState(
+            organization_id=fixture.actor.organization_id,
+            lead_id=second_lead.id,
+            stage_id=fixture.new_stage.id,
+            scheduled_for=late,
+            next_attempt_at=late,
+            touch_status="PLANNED",
+            schedule_source="QUEUE_REBUILD",
+        )
+        fixture.session.add_all([first_state, second_state])
+        await fixture.session.commit()
+
+        planned = await invoke_tool(
+            fixture.session,
+            fixture.actor,
+            "swap_lead_touch_slots",
+            {
+                "first_query": "GLOBAL TAS",
+                "second_query": 'ТОО "СИЛИКАТ СТРОЙ"},',
+            },
+        )
+        assert planned["status"] == "confirmation_required"
+        assert planned["affected_count"] == 2
+        assert first_state.next_attempt_at == early
+        assert second_state.next_attempt_at == late
+
+        await confirm_and_execute(
+            fixture.session,
+            fixture.actor,
+            UUID(planned["pending_action_id"]),
+            planned["expected_version"],
+        )
+        await fixture.session.refresh(first_state)
+        await fixture.session.refresh(second_state)
+        assert as_utc(first_state.next_attempt_at) == as_utc(late)
+        assert as_utc(second_state.next_attempt_at) == as_utc(early)
+    finally:
+        await fixture.close()
 
 
 @pytest.mark.asyncio

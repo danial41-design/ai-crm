@@ -45,6 +45,8 @@ from app.modules.leads.service import (
     get_lead,
     list_leads,
     move_lead,
+    prioritize_lead_touch_by_query,
+    swap_lead_touch_slots_by_query,
     update_lead,
 )
 from app.modules.memberships.service import (
@@ -55,6 +57,7 @@ from app.modules.memberships.service import (
 )
 from app.modules.messages.schemas import MessageSend
 from app.modules.messages.service import bulk_send_messages, list_messages, send_message
+from app.modules.operator_intelligence.service import answer_crm_question, diagnose_autopilot
 from app.modules.outreach.service import send_client_message
 from app.modules.pipelines.schemas import PipelineCreate, StageCreate
 from app.modules.pipelines.service import (
@@ -242,6 +245,11 @@ async def execute_tool(
     actor.require(descriptor.permission)
     key = descriptor.key
 
+    if key == "diagnose_autopilot":
+        return await diagnose_autopilot(session, actor, str(args["question"]), args.get("lead_id"))
+    if key == "answer_crm_question":
+        return await answer_crm_question(session, actor, str(args["question"]))
+
     if key == "search_leads":
         # A tool result is read back into the model's context, so it keeps the
         # narrower cap the board no longer needs.
@@ -402,6 +410,15 @@ async def execute_tool(
             "old_stage_id": str(old_stage),
             "audit_id": str(audit_id),
         }
+    if key == "prioritize_lead_touch":
+        return await prioritize_lead_touch_by_query(session, actor, str(args["query"]))
+    if key == "swap_lead_touch_slots":
+        return await swap_lead_touch_slots_by_query(
+            session,
+            actor,
+            str(args["first_query"]),
+            str(args["second_query"]),
+        )
     if key == "move_deal":
         return await move_deal(
             session,

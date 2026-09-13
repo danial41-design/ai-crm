@@ -116,6 +116,12 @@ def finish_tool_execution(row: AIToolExecution, result: dict[str, Any]) -> None:
         "preview": result.get("preview"),
         "expected_version": result.get("expected_version"),
         "expires_at": result.get("expires_at"),
+        # Diagnostic output is already a tenant-safe, human-readable summary.
+        "diagnosis": (
+            result.get("data")
+            if row.tool_key in {"diagnose_autopilot", "answer_crm_question"}
+            else None
+        ),
     }
     _stamp_duration(row)
 

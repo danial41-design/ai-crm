@@ -14,8 +14,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SETTINGS_KEY = "autopilot"
+TELEPHONY_SETTINGS_KEY = "telephony"
 WORKSPACE_PROFILE_KEY = "workspace_profile"
 WorkspaceProfile = Literal["IFLOW", "ALFA", "HYBRID"]
+VoiceName = Literal[
+    "alloy", "ash", "ballad", "coral", "echo", "fable", "onyx", "nova", "sage",
+    "shimmer", "verse", "marin", "cedar",
+]
 
 
 class WorkspaceProfileUpdate(BaseModel):
@@ -28,6 +33,46 @@ class WorkspaceProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     profile: WorkspaceProfile
+
+
+class TelephonySettings(BaseModel):
+    """Tenant-owned policy for the future voice channel.
+
+    Credentials deliberately do not live here. A provider connection will be an
+    Integration with a secret reference; this object only stores safe operating
+    policy that the calls screen may display.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    enabled: bool = False
+    ai_enabled: bool = False
+    provider: Literal["SIP", "TWILIO", "ZADARMA", "ASTERISK", "CUSTOM"] = "SIP"
+    connection_name: str = Field(default="", max_length=120)
+    outbound_number: str = Field(default="", max_length=32)
+    transfer_number: str = Field(default="", max_length=32)
+    active_hours: tuple[int, int] | None = (9, 20)
+    max_attempts_per_lead_per_day: int = Field(default=1, ge=1, le=10)
+    max_call_duration_minutes: int = Field(default=10, ge=1, le=60)
+    silence_timeout_seconds: int = Field(default=8, ge=3, le=30)
+    record_calls: bool = False
+    announce_ai: bool = True
+    #: Built-in OpenAI voice used for browser rehearsals and future AI calls.
+    voice: VoiceName = "marin"
+    recording_notice: str = Field(
+        default="Разговор может быть записан для улучшения качества обслуживания.",
+        max_length=300,
+    )
+
+    @model_validator(mode="after")
+    def _check_hours(self) -> TelephonySettings:
+        if self.active_hours is not None:
+            start, end = self.active_hours
+            if not (0 <= start <= 23 and 0 <= end <= 23):
+                raise ValueError("active_hours must be within 0..23")
+        if self.ai_enabled and not self.enabled:
+            raise ValueError("ai_enabled requires telephony to be enabled")
+        return self
 
 
 class AutopilotOrgSettings(BaseModel):
@@ -151,6 +196,28 @@ def write_autopilot_settings(
     callers must assign it back (``organization.settings = ...``) rather than
     mutate in place, so SQLAlchemy actually sees the column changed."""
     return {**(organization_settings or {}), SETTINGS_KEY: config.model_dump(mode="json")}
+
+
+def read_telephony_settings(
+    organization_settings: dict[str, Any] | None,
+) -> TelephonySettings:
+    raw = (organization_settings or {}).get(TELEPHONY_SETTINGS_KEY)
+    if not isinstance(raw, dict):
+        return TelephonySettings()
+    try:
+        return TelephonySettings.model_validate(raw)
+    except ValueError:
+        return TelephonySettings(enabled=False, ai_enabled=False)
+
+
+def write_telephony_settings(
+    organization_settings: dict[str, Any] | None,
+    config: TelephonySettings,
+) -> dict[str, Any]:
+    return {
+        **(organization_settings or {}),
+        TELEPHONY_SETTINGS_KEY: config.model_dump(mode="json"),
+    }
 
 
 def read_workspace_profile(

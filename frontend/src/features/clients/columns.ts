@@ -16,7 +16,6 @@ export type ColumnKey =
   | "contacts"
   | "amount"
   | "status"
-  | "owner"
   | "company"
   | "source"
   | "birth"
@@ -37,7 +36,6 @@ export const COLUMNS: readonly ColumnDef[] = [
   { key: "status", label: "Статус", width: 150 },
   { key: "contacts", label: "Контакты", width: 178 },
   { key: "amount", label: "Сумма", width: 116, sort: "amount", align: "right" },
-  { key: "owner", label: "Ответственный", width: 140 },
   // Abbreviated: at 132px the full wording plus a sort chevron truncates in the
   // header itself, and a column header that ends in "…" tells you nothing.
   { key: "next", label: "След. контакт", width: 132, sort: "nextContactAt" },
@@ -50,7 +48,7 @@ export const COLUMNS: readonly ColumnDef[] = [
 
 /** What a first-time user sees: the columns AlfaCRM's list led with, minus the
  *  ones this backend cannot fill. */
-const DEFAULTS: readonly ColumnKey[] = ["status", "contacts", "amount", "owner", "next"];
+const DEFAULTS: readonly ColumnKey[] = ["status", "contacts", "amount", "next"];
 
 const STORAGE_KEY = "iflow.clients.columns.v1";
 const ORDER = COLUMNS.map((column) => column.key);

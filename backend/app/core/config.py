@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     #: other vendor is an immediate 4xx.
     ai_model: str = "gemini-1.5-flash"
     openai_model: str = "gpt-4o-mini"
+    #: Low-latency speech model used by the browser call rehearsal.
+    # Voice rehearsals prioritise reliable speech understanding and instruction
+    # following over the cheapest possible audio token price. Deployments may
+    # still override this with OPENAI_REALTIME_MODEL.
+    openai_realtime_model: str = "gpt-realtime-2"
     openai_timeout_seconds: int = 45
     #: Model for internal, non client-facing work - conversation summaries and the like.
     #: Kept separate so the cheap model can do the bookkeeping while a stronger one

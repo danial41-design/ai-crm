@@ -34,6 +34,7 @@ def summarize_steps(tool_rows: list[Any]) -> list[dict[str, Any]]:
             "warnings": (row.result or {}).get("warnings", []),
             "error_code": row.error_code,
             "error_message": row.error_message,
+            "diagnosis": (row.result or {}).get("diagnosis"),
         }
         for row in tool_rows
     ]
@@ -46,6 +47,10 @@ def deterministic_text(
     confirmation_description: str | None = None,
     error_message: str | None = None,
 ) -> str:
+    for step in steps:
+        diagnosis = step.get("diagnosis")
+        if isinstance(diagnosis, dict) and isinstance(diagnosis.get("answer"), str):
+            return diagnosis["answer"]
     if state == ExecutionState.CLARIFICATION_REQUIRED and clarification_question:
         return clarification_question
     if state == ExecutionState.CONFIRMATION_REQUIRED:
@@ -71,7 +76,11 @@ def deterministic_text(
         return "Действий не потребовалось."
     affected = sum(step["affected_count"] for step in steps)
     warnings = [warning for step in steps for warning in step["warnings"]]
-    text = f"Готово. Выполнено шагов: {len(steps)}, затронуто записей: {affected}."
+    if all(step["action"].startswith(("search_", "get_")) for step in steps):
+        noun = "запись" if affected == 1 else "записей"
+        text = f"Найдено: {affected} {noun}. Данные и очередь не изменялись."
+    else:
+        text = f"Готово. Выполнено шагов: {len(steps)}, затронуто записей: {affected}."
     if warnings:
         text += " Предупреждения: " + "; ".join(dict.fromkeys(warnings)) + "."
     return text
@@ -85,6 +94,12 @@ async def compose(
     error_message: str | None = None,
 ) -> str:
     """Build the user-visible answer. Falls back to the deterministic text on any doubt."""
+    # Diagnostics deliberately stay local and deterministic. Besides preventing
+    # invented explanations, this lets the operator diagnose an OpenAI outage.
+    if any(isinstance(step.get("diagnosis"), dict) for step in steps):
+        return deterministic_text(
+            state, steps, clarification_question, confirmation_description, error_message
+        )
     baseline = deterministic_text(
         state, steps, clarification_question, confirmation_description, error_message
     )
@@ -94,9 +109,7 @@ async def compose(
     try:
         raw = await structured_response(
             instructions=PHRASING_INSTRUCTIONS,
-            user_input=(
-                f"OUTCOME: {state.value}\nFACTS: {steps}\nBASELINE REPLY: {baseline}"
-            ),
+            user_input=(f"OUTCOME: {state.value}\nFACTS: {steps}\nBASELINE REPLY: {baseline}"),
             name="crm_response",
             schema={
                 "type": "object",

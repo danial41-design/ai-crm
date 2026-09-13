@@ -417,6 +417,143 @@ async def prioritize_lead_touch(
     return await _touch_projection(session, lead)
 
 
+def _normalized_phone(value: str | None) -> str:
+    return "".join(character for character in (value or "") if character.isdigit())
+
+
+def _clean_lead_query(value: str) -> str:
+    """Remove JSON punctuation a model may accidentally append to an entity label."""
+    cleaned = value.strip()
+    while cleaned and cleaned[-1] in ",;}]":
+        cleaned = cleaned[:-1].rstrip()
+    return cleaned
+
+
+async def resolve_lead_for_touch_query(
+    session: AsyncSession, actor: ActorContext, query: str
+) -> Lead:
+    """Resolve a human lead reference inside the actor's tenant and record scope."""
+    actor.require("leads.update")
+    needle = _clean_lead_query(query)
+    if len(needle) < 2:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Уточните название лида")
+    digits = _normalized_phone(needle)
+    stmt = (
+        select(Lead, Contact)
+        .outerjoin(Contact, Contact.id == Lead.contact_id)
+        .where(Lead.organization_id == actor.organization_id)
+    )
+    if actor.record_scope == RecordScope.ASSIGNED:
+        stmt = stmt.where(Lead.responsible_membership_id == actor.membership_id)
+    if digits:
+        stmt = stmt.where(
+            or_(Contact.phone.ilike(f"%{digits}%"), Contact.whatsapp.ilike(f"%{digits}%"))
+        )
+    else:
+        stmt = stmt.where(
+            or_(
+                Lead.title.ilike(f"%{needle}%"),
+                Contact.first_name.ilike(f"%{needle}%"),
+                Contact.last_name.ilike(f"%{needle}%"),
+                Contact.email.ilike(f"%{needle}%"),
+            )
+        )
+    rows = list((await session.execute(stmt.limit(20))).all())
+    if digits:
+        exact = [
+            row
+            for row in rows
+            if digits in {_normalized_phone(row[1].phone), _normalized_phone(row[1].whatsapp)}
+        ]
+        if exact:
+            rows = exact
+    if not rows:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Лид с таким контактом не найден")
+    unique = {row[0].id: row[0] for row in rows}
+    if len(unique) != 1:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Найдено несколько лидов. Уточните полный номер телефона или email.",
+        )
+    return next(iter(unique.values()))
+
+
+async def prioritize_lead_touch_by_query(
+    session: AsyncSession, actor: ActorContext, query: str
+) -> dict[str, object]:
+    lead = await resolve_lead_for_touch_query(session, actor, query)
+    return await prioritize_lead_touch(session, actor, lead.id)
+
+
+async def swap_lead_touch_slots_by_query(
+    session: AsyncSession,
+    actor: ActorContext,
+    first_query: str,
+    second_query: str,
+) -> dict[str, object]:
+    """Atomically exchange two leads' durable queue timestamps."""
+    first = await resolve_lead_for_touch_query(session, actor, first_query)
+    second = await resolve_lead_for_touch_query(session, actor, second_query)
+    if first.id == second.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Для обмена нужны два разных лида")
+    states = {
+        state.lead_id: state
+        for state in (
+            await session.execute(
+                select(LeadAutopilotState)
+                .where(
+                    LeadAutopilotState.organization_id == actor.organization_id,
+                    LeadAutopilotState.lead_id.in_((first.id, second.id)),
+                )
+                .with_for_update()
+            )
+        ).scalars()
+    }
+    if first.id not in states or second.id not in states:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "У одного из лидов нет активного плана касаний",
+        )
+    first_state, second_state = states[first.id], states[second.id]
+    if first_state.next_attempt_at is None or second_state.next_attempt_at is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "У одного из лидов не назначено следующее касание",
+        )
+    first_before = first_state.next_attempt_at
+    second_before = second_state.next_attempt_at
+    first_state.scheduled_for, second_state.scheduled_for = (
+        second_state.scheduled_for,
+        first_state.scheduled_for,
+    )
+    first_state.next_attempt_at, second_state.next_attempt_at = second_before, first_before
+    touch_schedule.record_event(
+        session,
+        first_state,
+        "queue_slot_swapped",
+        reason=f"Пользователь обменял слот с лидом «{second.title}»",
+    )
+    touch_schedule.record_event(
+        session,
+        second_state,
+        "queue_slot_swapped",
+        reason=f"Пользователь обменял слот с лидом «{first.title}»",
+    )
+    await session.commit()
+    return {
+        "first": {
+            "lead_id": str(first.id),
+            "title": first.title,
+            "next_attempt_at": first_state.next_attempt_at,
+        },
+        "second": {
+            "lead_id": str(second.id),
+            "title": second.title,
+            "next_attempt_at": second_state.next_attempt_at,
+        },
+    }
+
+
 async def enqueue_lead_touch(
     session: AsyncSession, actor: ActorContext, lead_id: UUID
 ) -> dict[str, object]:

@@ -63,6 +63,8 @@ def test_required_tool_contract_is_complete() -> None:
         "update_automation",
         "update_custom_field",
         "move_lead",
+        "prioritize_lead_touch",
+        "swap_lead_touch_slots",
         "move_deal",
         "delete_contact",
         "delete_company",
@@ -86,6 +88,12 @@ def test_required_tool_contract_is_complete() -> None:
 def test_destructive_and_bulk_tools_always_require_confirmation() -> None:
     for tool in REGISTRY.values():
         if tool.risk in {RiskLevel.DESTRUCTIVE, RiskLevel.BULK}:
+            assert tool.confirmation == ConfirmationPolicy.REQUIRED
+
+
+def test_every_mutating_tool_requires_confirmation() -> None:
+    for tool in REGISTRY.values():
+        if tool.risk != RiskLevel.READ:
             assert tool.confirmation == ConfirmationPolicy.REQUIRED
 
 

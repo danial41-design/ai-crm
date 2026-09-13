@@ -69,7 +69,7 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
   const router = useRouter();
   const { query, setQuery, openAI } = useWorkspaceSearch();
   const { leads, contacts, pipelines, companies, customFields, contactFields, loading, error, reload } = useClients();
-  const { owners, canReadMembers, byMembership, myMembershipId } = useOwners();
+  const { owners, canReadMembers, byMembership } = useOwners();
   // Controls the member would be refused are hidden rather than shown and
   // rejected. The endpoints behind them check the same permissions.
   const { can } = useSession();
@@ -127,17 +127,17 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
       Object.fromEntries(
         QUICK_FILTERS.map((chip) => [
           chip.value,
-          onBoard.filter((row) => matchesQuick(row, chip.value, myMembershipId)).length,
+          onBoard.filter((row) => matchesQuick(row, chip.value)).length,
         ]),
       ) as Record<QuickFilter, number>,
-    [onBoard, myMembershipId],
+    [onBoard],
   );
 
   const filtered = useMemo(() => {
     if (showingStuck) return sortRows(applyFilters(stuckRows, filters, query), sort);
-    const scoped = onBoard.filter((row) => matchesQuick(row, quick, myMembershipId));
+    const scoped = onBoard.filter((row) => matchesQuick(row, quick));
     return sortRows(applyFilters(scoped, filters, query), sort);
-  }, [onBoard, stuckRows, showingStuck, quick, myMembershipId, filters, query, sort]);
+  }, [onBoard, stuckRows, showingStuck, quick, filters, query, sort]);
 
   // Paging is derived, not stored: any change to what is being paged through
   // resets to the first page without an effect that fights the render.

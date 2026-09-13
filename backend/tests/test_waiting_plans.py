@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import AuditLog, Lead
+from app.models import AuditLog, Contact, Lead
 from app.modules.engine import schedule, touch
 from app.modules.engine.schemas import TurnResult
 from app.modules.organizations.schemas import AutopilotOrgSettings
@@ -40,6 +40,59 @@ async def lead_with_plan(fixture, *, rules=None):
     state.next_attempt_at = state.scheduled_for
     await fixture.session.commit()
     return contact, lead, stage, target, state
+
+
+async def test_delivery_failure_moves_later_autonomous_queue_but_keeps_explicit_dates(fixture):
+    fixture.organization.settings = {
+        "autopilot": {"send_pause_min_minutes": 5, "send_pause_max_minutes": 5}
+    }
+    config = StageConfig.model_validate(
+        {"goal": "Согласовать встречу", "touch": {"enabled": True, "max_touches": 3}}
+    )
+    pipeline, stage, _ = await fixture.add_pipeline(config)
+    now = utcnow()
+    states = []
+    for index, offset in enumerate((0, 12, 25, 40, 50), start=1):
+        contact = Contact(
+            organization_id=fixture.organization.id,
+            first_name=f"Очередь {index}",
+            phone=f"+7701000{index:04d}",
+        )
+        fixture.session.add(contact)
+        await fixture.session.flush()
+        lead = Lead(
+            organization_id=fixture.organization.id,
+            contact_id=contact.id,
+            pipeline_id=pipeline.id,
+            stage_id=stage.id,
+            title=f"Очередь {index}",
+            status="OPEN",
+            custom_data={},
+        )
+        fixture.session.add(lead)
+        await fixture.session.flush()
+        state = await schedule.ensure_state(fixture.session, lead, stage, now=now)
+        state.scheduled_for = now + timedelta(minutes=offset)
+        state.next_attempt_at = state.scheduled_for
+        state.schedule_source = "IMPORT_QUEUE"
+        states.append(state)
+    failed, first_later, second_later, manual, client_time = states
+    manual.schedule_source = "MANUAL"
+    client_time.followup_plan = {"mode": "client_time"}
+
+    first_original = as_utc(first_later.next_attempt_at)
+    second_original = as_utc(second_later.next_attempt_at)
+    manual_original = as_utc(manual.next_attempt_at)
+    client_time_original = as_utc(client_time.next_attempt_at)
+
+    await schedule.record_failure(fixture.session, failed, "temporary DNS failure")
+
+    assert as_utc(first_later.next_attempt_at) == first_original + timedelta(minutes=5)
+    assert as_utc(second_later.next_attempt_at) == second_original + timedelta(minutes=5)
+    assert first_later.schedule_source == "QUEUE_SHIFTED_FAILURE"
+    assert second_later.schedule_source == "QUEUE_SHIFTED_FAILURE"
+    assert as_utc(manual.next_attempt_at) == manual_original
+    assert as_utc(client_time.next_attempt_at) == client_time_original
 
 
 async def test_default_archive_waits_and_inbound_restores_preserved_lead(fixture):

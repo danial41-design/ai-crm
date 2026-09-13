@@ -1,25 +1,32 @@
 "use client";
 
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { TabButton } from "@/components/ui/tab-button";
 import { ActivityLog } from "./activity-log";
 import { GeneralSettings } from "./general-settings";
 import { IntegrationsSettings } from "./integrations-settings";
 import { KnowledgeSettings } from "./knowledge-settings";
 import { PipelineSettings } from "./pipeline-settings";
+import { TelephonySettings } from "./telephony-settings";
 
-type Scope = "general" | "pipelines" | "knowledge" | "integrations" | "logs";
+type Scope = "general" | "pipelines" | "knowledge" | "integrations" | "telephony" | "logs";
 
 const SCOPES: ReadonlyArray<readonly [Scope, string]> = [
   ["general", "Общие"],
   ["pipelines", "Воронки"],
   ["knowledge", "База знаний ИИ"],
   ["integrations", "Интеграции"],
+  ["telephony", "Телефония"],
   ["logs", "Журнал событий"],
 ];
 
 export function SettingsWorkspace() {
-  const [scope, setScope] = useState<Scope>("general");
+  const searchParams = useSearchParams();
+  const requested = searchParams.get("section");
+  const [scope, setScope] = useState<Scope>(
+    SCOPES.some(([value]) => value === requested) ? (requested as Scope) : "general",
+  );
 
   return (
     <div className="space-y-4">
@@ -36,6 +43,7 @@ export function SettingsWorkspace() {
       {scope === "pipelines" && <PipelineSettings />}
       {scope === "knowledge" && <KnowledgeSettings />}
       {scope === "integrations" && <IntegrationsSettings />}
+      {scope === "telephony" && <TelephonySettings />}
     </div>
   );
 }

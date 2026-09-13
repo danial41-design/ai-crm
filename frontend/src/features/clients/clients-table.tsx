@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { Avatar, Checkbox, Pill, Skeleton } from "@/components/ui/controls";
 import { Menu, type MenuItem } from "@/components/ui/overlay";
-import { shortName } from "@/components/layout/session";
 import { COLUMNS, type ColumnKey } from "./columns";
 import {
   ageFrom,
@@ -161,12 +160,6 @@ function Cell({ column, row }: { column: ColumnKey; row: ClientRow }) {
       return (
         <span className={`block text-right text-[13px] tabular-nums ${row.amount === null ? "text-faint" : "text-fg"}`}>
           {formatMoney(row.amount, row.currency)}
-        </span>
-      );
-    case "owner":
-      return (
-        <span className="truncate text-[13px] text-fg">
-          {row.owner ? shortName(row.owner) : <span className="text-faint">Не назначен</span>}
         </span>
       );
     case "company":

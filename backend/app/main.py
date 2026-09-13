@@ -23,6 +23,7 @@ from app.modules.alfacrm_people.router import router as alfacrm_people_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.router import router as auth_router
 from app.modules.automations.router import router as automations_router
+from app.modules.calls.router import router as calls_router
 from app.modules.csv_import.router import router as csv_import_router
 from app.modules.education.router import router as education_router
 from app.modules.engine.router import activity_router as autopilot_activity_router
@@ -70,7 +71,7 @@ async def request_context(
         response.headers["x-content-type-options"] = "nosniff"
         response.headers["x-frame-options"] = "DENY"
         response.headers["referrer-policy"] = "no-referrer"
-        response.headers["permissions-policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["permissions-policy"] = "camera=(), microphone=(self), geolocation=()"
         http_metrics.observe(
             request.method,
             registered_route(request),
@@ -140,6 +141,7 @@ for router in [
     platform_admin_router,
     onboarding_router,
     csv_import_router,
+    calls_router,
     pipelines_router,
     leads_router,
     # Registered before the generic entity routes: those install /automations/{id},

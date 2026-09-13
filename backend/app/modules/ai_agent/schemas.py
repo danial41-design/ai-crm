@@ -42,6 +42,15 @@ class EmptyInput(StrictToolModel):
     pass
 
 
+class DiagnoseAutopilotInput(StrictToolModel):
+    question: str = Field(min_length=2, max_length=2000)
+    lead_id: UUID | None = None
+
+
+class OperatorQuestionInput(StrictToolModel):
+    question: str = Field(min_length=2, max_length=10000)
+
+
 class SearchInput(StrictToolModel):
     query: str | None = Field(default=None, max_length=200)
 
@@ -60,6 +69,19 @@ class CompanyIdInput(StrictToolModel):
 
 class LeadIdInput(StrictToolModel):
     lead_id: UUID
+
+
+class PrioritizeLeadTouchInput(StrictToolModel):
+    query: str = Field(
+        min_length=2,
+        max_length=200,
+        description="Lead title, contact name, phone number or email",
+    )
+
+
+class SwapLeadTouchSlotsInput(StrictToolModel):
+    first_query: str = Field(min_length=2, max_length=200)
+    second_query: str = Field(min_length=2, max_length=200)
 
 
 class DealIdInput(StrictToolModel):

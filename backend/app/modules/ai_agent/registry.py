@@ -88,6 +88,23 @@ def _tool(
 
 TOOLS = [
     _tool(
+        "diagnose_autopilot",
+        "audit.read",
+        RiskLevel.READ,
+        tool_schemas.DiagnoseAutopilotInput,
+        "operator_intelligence.service.diagnose_autopilot",
+        "Diagnose why the tenant's AI autopilot did not send or why it wrote a message; "
+        "reads only this tenant's audit trail",
+    ),
+    _tool(
+        "answer_crm_question",
+        "ai.use",
+        RiskLevel.READ,
+        tool_schemas.OperatorQuestionInput,
+        "operator_intelligence.service.answer_crm_question",
+        "Answer a conversational CRM, sales, product or help question naturally",
+    ),
+    _tool(
         "search_contacts",
         "contacts.read",
         RiskLevel.READ,
@@ -409,7 +426,23 @@ TOOLS.extend(
             tool_schemas.MoveLeadInput,
             "leads.service.move_lead",
             "Move lead through validated FSM",
-            ConfirmationPolicy.POLICY_BOUND,
+        ),
+        _tool(
+            "prioritize_lead_touch",
+            "leads.update",
+            RiskLevel.WRITE,
+            tool_schemas.PrioritizeLeadTouchInput,
+            "leads.service.prioritize_lead_touch_by_query",
+            "Put one tenant lead first in the autonomous touch queue and repace "
+            "the remaining queue",
+        ),
+        _tool(
+            "swap_lead_touch_slots",
+            "leads.update",
+            RiskLevel.WRITE,
+            tool_schemas.SwapLeadTouchSlotsInput,
+            "leads.service.swap_lead_touch_slots_by_query",
+            "Atomically exchange the scheduled touch times of two tenant leads",
         ),
         _tool(
             "send_message",
@@ -434,7 +467,6 @@ TOOLS.extend(
             tool_schemas.MoveDealInput,
             "deals.service.move_deal",
             "Move deal through validated FSM",
-            ConfirmationPolicy.POLICY_BOUND,
         ),
     ]
 )
@@ -521,11 +553,6 @@ def validate_registry(tools: list[ToolDescriptor]) -> None:
             raise RuntimeError(f"Unsafe READ confirmation policy for {descriptor.key}")
         if (
             descriptor.risk_level != RiskLevel.READ
-            and descriptor.confirmation_policy == ConfirmationPolicy.NEVER
-        ):
-            raise RuntimeError(f"Unsafe mutation confirmation policy for {descriptor.key}")
-        if (
-            descriptor.risk_level in {RiskLevel.DESTRUCTIVE, RiskLevel.BULK}
             and descriptor.confirmation_policy != ConfirmationPolicy.REQUIRED
         ):
             raise RuntimeError(f"Unsafe confirmation policy for {descriptor.key}")

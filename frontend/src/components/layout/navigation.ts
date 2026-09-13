@@ -6,6 +6,7 @@ import {
   GraduationCap,
   ListTodo,
   MessageSquare,
+  PhoneCall,
   ShieldCheck,
   Sparkles,
   KeyRound,
@@ -57,6 +58,14 @@ export function visibleNav(
 
 export type WorkspaceProfile = "IFLOW" | "ALFA" | "HYBRID";
 
+const CALLS_ROUTE: WorkspaceRoute = {
+  key: "calls",
+  label: "Звонки",
+  icon: PhoneCall,
+  href: "/calls",
+  description: "Очередь звонков, история разговоров и работа голосового AI.",
+};
+
 /**
  * The workspace rail.
  *
@@ -86,6 +95,7 @@ const IFLOW_NAV: readonly WorkspaceRoute[] = [
     description: "Единый центр диалогов по всем каналам.",
     badge: "messages",
   },
+  CALLS_ROUTE,
   {
     key: "analytics",
     label: "Аналитика",
@@ -166,6 +176,7 @@ const HYBRID_NAV: readonly WorkspaceRoute[] = [
     description: "Переписки AlfaCRM, менеджеров и AI в одном месте.",
     badge: "messages",
   },
+  CALLS_ROUTE,
   ...ALFA_NAV.slice(5),
 ];
 

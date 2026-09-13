@@ -166,31 +166,19 @@ export function buildRows(
 /**
  * The chip row above the table.
  *
- * Each one maps to a field this backend actually stores. AlfaCRM's «Без группы»
- * and «С группой» have no counterpart here — there is no group entity — so the
- * two slots are filled by distinctions this data can really make.
+ * Keep this row focused on the two day-to-day scopes. Assignment, legal-person
+ * and archive searches remain available through the full filter panel instead
+ * of crowding the main leads screen.
  */
-export type QuickFilter = "current" | "mine" | "unassigned" | "companies" | "birthday" | "archived";
+export type QuickFilter = "current" | "birthday";
 
 export const QUICK_FILTERS: ReadonlyArray<{ value: QuickFilter; label: string }> = [
   { value: "current", label: "Текущие" },
-  { value: "mine", label: "Я ответственный" },
-  { value: "unassigned", label: "Без ответственного" },
-  { value: "companies", label: "Юр. лица" },
   { value: "birthday", label: "Д/р в этом месяце" },
-  { value: "archived", label: "Архивные" },
 ];
 
-export function matchesQuick(row: ClientRow, quick: QuickFilter, myMembershipId: string | null): boolean {
+export function matchesQuick(row: ClientRow, quick: QuickFilter): boolean {
   switch (quick) {
-    case "archived":
-      return row.archived;
-    case "mine":
-      return !row.archived && Boolean(myMembershipId) && row.lead.responsible_membership_id === myMembershipId;
-    case "unassigned":
-      return !row.archived && !row.lead.responsible_membership_id;
-    case "companies":
-      return !row.archived && Boolean(row.company);
     case "birthday":
       return !row.archived && row.birthMonth === new Date().getMonth() + 1;
     default:

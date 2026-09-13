@@ -139,6 +139,24 @@ export type OrganizationSummary = {
   currency: string;
   business_type: string;
   workspace_profile: "IFLOW" | "ALFA" | "HYBRID";
+  telephony?: TelephonySettings;
+};
+
+export type TelephonySettings = {
+  enabled: boolean;
+  ai_enabled: boolean;
+  provider: "SIP" | "TWILIO" | "ZADARMA" | "ASTERISK" | "CUSTOM";
+  connection_name: string;
+  outbound_number: string;
+  transfer_number: string;
+  active_hours: [number, number] | null;
+  max_attempts_per_lead_per_day: number;
+  max_call_duration_minutes: number;
+  silence_timeout_seconds: number;
+  record_calls: boolean;
+  announce_ai: boolean;
+  voice: "alloy" | "ash" | "ballad" | "coral" | "echo" | "fable" | "onyx" | "nova" | "sage" | "shimmer" | "verse" | "marin" | "cedar";
+  recording_notice: string;
 };
 
 export type AlfaPerson = {

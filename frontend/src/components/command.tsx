@@ -2,7 +2,7 @@
 
 import { Command } from "cmdk";
 import { Bot, PanelRight, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AIAssistant } from "@/features/ai-assistant/ai-assistant";
 
 const EXAMPLES = [
@@ -12,13 +12,7 @@ const EXAMPLES = [
   "Почему продажи упали в этом месяце?",
 ];
 
-/**
- * Cmd/Ctrl+K palette plus the AI sidebar it hands the command over to.
- *
- * The panel is controlled by the workspace shell because the «ИИ» entry in the
- * navigation rail opens the same surface; two independent copies of that state
- * would let the rail and the toolbar disagree about whether AI is open.
- */
+/** Cmd/Ctrl+K palette plus the AI sidebar it hands the command over to. */
 export function AICommand({
   panelOpen: sidebar,
   onPanelOpenChange: setSidebar,
@@ -28,6 +22,7 @@ export function AICommand({
 }) {
   const [palette, setPalette] = useState(false);
   const [draft, setDraft] = useState("");
+  const sidebarRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -36,8 +31,6 @@ export function AICommand({
         setPalette((open) => !open);
         return;
       }
-      // Escape dismisses the topmost layer only, so it never closes the sidebar
-      // out from under an open palette.
       if (event.key === "Escape") {
         if (palette) setPalette(false);
         else setSidebar(false);
@@ -46,6 +39,22 @@ export function AICommand({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [palette, setSidebar]);
+
+  // Keep this at document level as well as on the backdrop. It covers clicks on
+  // any page element and pointer/touch input, not only clicks on an empty spot
+  // of the overlay.
+  useEffect(() => {
+    if (!sidebar) return;
+
+    function closeOnOutsidePointer(event: PointerEvent) {
+      if (!sidebarRef.current?.contains(event.target as Node)) {
+        setSidebar(false);
+      }
+    }
+
+    document.addEventListener("pointerdown", closeOnOutsidePointer, true);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
+  }, [sidebar, setSidebar]);
 
   function choose(value: string) {
     setDraft(value);
@@ -83,11 +92,13 @@ export function AICommand({
       {palette && (
         <div
           className="fixed inset-0 z-[60] grid items-start justify-items-center bg-black/50 p-4 pt-[12vh] backdrop-blur-sm"
-          onClick={() => setPalette(false)}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPalette(false);
+          }}
           role="presentation"
         >
           <Command
-            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
             className="w-full max-w-2xl overflow-hidden rounded-2xl border border-line bg-panel shadow-raised"
           >
             <div className="flex items-center gap-3 border-b border-line p-4">
@@ -100,8 +111,6 @@ export function AICommand({
                     event.preventDefault();
                     choose(draft.trim());
                   }
-                  // cmdk keeps Escape to itself, so the palette is dismissed here
-                  // rather than from the document-level shortcut listener.
                   if (event.key === "Escape") setPalette(false);
                 }}
                 autoFocus
@@ -134,10 +143,17 @@ export function AICommand({
       )}
 
       {sidebar && (
-        <div className="fixed inset-0 z-[60] bg-black/40" onClick={() => setSidebar(false)} role="presentation">
+        <div
+          className="fixed inset-0 z-[60] bg-black/40"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) setSidebar(false);
+          }}
+          role="presentation"
+        >
           <aside
-            onClick={(event) => event.stopPropagation()}
-            className="absolute inset-y-0 right-0 w-full max-w-md border-l border-line bg-panel shadow-raised"
+            ref={sidebarRef}
+            onPointerDown={(event) => event.stopPropagation()}
+            className="absolute right-0 top-0 grid h-dvh w-full max-w-md grid-rows-[minmax(0,1fr)] overflow-hidden border-l border-line bg-panel shadow-raised"
           >
             <button
               type="button"
@@ -147,7 +163,7 @@ export function AICommand({
             >
               <X size={18} />
             </button>
-            <AIAssistant key={draft} initialDraft={draft} className="h-full" />
+            <AIAssistant key={draft} initialDraft={draft} className="h-full min-h-0" />
           </aside>
         </div>
       )}

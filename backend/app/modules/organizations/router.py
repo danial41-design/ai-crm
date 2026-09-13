@@ -1,6 +1,7 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
+from fastapi.responses import Response
 from sqlalchemy import select
 
 from app.api.deps import ActorDep, SessionDep
@@ -9,11 +10,15 @@ from app.modules.memberships.service import list_memberships
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
     OrganizationUpdate,
+    TelephonySettings,
+    VoiceName,
 )
+from app.modules.calls.service import create_voice_preview
 from app.modules.organizations.service import (
     serialize_current,
     update_autopilot_settings,
     update_current,
+    update_telephony_settings,
 )
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
@@ -48,9 +53,31 @@ async def update_autopilot_settings_route(
     return await update_autopilot_settings(session, actor, data)
 
 
+@router.put("/current/telephony")
+async def update_telephony_settings_route(
+    data: TelephonySettings, actor: ActorDep, session: SessionDep
+) -> TelephonySettings:
+    """Save the tenant's voice-channel policy; provider secrets are separate."""
+    return await update_telephony_settings(session, actor, data)
+
+
+@router.get("/current/telephony/voice-preview")
+async def telephony_voice_preview(
+    actor: ActorDep,
+    voice: VoiceName = Query(),
+) -> Response:
+    """Short server-generated sample; API credentials never reach the browser."""
+    actor.require("organization.read")
+    audio = await create_voice_preview(voice)
+    return Response(
+        content=audio,
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
 @router.put("/current")
 async def update_current_organization(
     data: OrganizationUpdate, actor: ActorDep, session: SessionDep
 ) -> dict[str, Any]:
     return await update_current(session, actor, data)
-

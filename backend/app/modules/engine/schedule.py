@@ -1136,7 +1136,96 @@ async def restore_capacity_delay(session: AsyncSession, state: LeadAutopilotStat
     )
 
 
+async def shift_queue_after_delivery_failure(
+    session: AsyncSession,
+    state: LeadAutopilotState,
+    *,
+    failed_at: datetime,
+    retry_at: datetime,
+    delay_minutes: int,
+) -> int:
+    """Move autonomous work behind a failed delivery retry without collisions.
+
+    A transient transport failure consumes the organization's sending lane just
+    like a successful attempt: the lead will retry shortly.  Leaving later
+    cards at their old timestamps makes them collide with that retry and loses
+    the visible queue order.  Explicit human/client appointments are promises,
+    so they are deliberately never moved here.
+    """
+    if delay_minutes <= 0:
+        return 0
+    organization = await session.get(Organization, state.organization_id)
+    if organization is None:
+        return 0
+    settings = read_autopilot_settings(organization.settings)
+    failed_due = as_utc(failed_at)
+    previous_slot = as_utc(retry_at)
+    minimum_gap = timedelta(minutes=settings.send_pause_min_minutes)
+    rows = list(
+        (
+            await session.execute(
+                select(LeadAutopilotState)
+                .join(Lead, Lead.id == LeadAutopilotState.lead_id)
+                .where(
+                    Lead.organization_id == organization.id,
+                    Lead.id != state.lead_id,
+                    Lead.status == "OPEN",
+                    Lead.ai_paused.is_(False),
+                    LeadAutopilotState.touch_status.in_((PLANNED, RETRY)),
+                    LeadAutopilotState.next_attempt_at.is_not(None),
+                    LeadAutopilotState.next_attempt_at >= failed_due,
+                    LeadAutopilotState.schedule_source.not_in(("MANUAL", "MANUAL_NOW")),
+                )
+                .order_by(
+                    LeadAutopilotState.next_attempt_at,
+                    LeadAutopilotState.scheduled_for,
+                    LeadAutopilotState.lead_id,
+                )
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    shifted = 0
+    for queued in rows:
+        plan = queued.followup_plan or {}
+        if plan.get("mode") == "client_time":
+            continue
+        original_attempt = as_utc(queued.next_attempt_at)
+        moved_attempt = next_initiative_slot(
+            original_attempt + timedelta(minutes=delay_minutes),
+            active_hours=settings.active_hours,
+            timezone_name=organization.timezone,
+        )
+        # A short pre-existing gap can otherwise put a later lead immediately
+        # after the retry.  Preserve the organization's configured safe pause.
+        moved_attempt = max(
+            moved_attempt,
+            next_initiative_slot(
+                previous_slot + minimum_gap,
+                active_hours=settings.active_hours,
+                timezone_name=organization.timezone,
+            ),
+        )
+        previous_slot = moved_attempt
+        if queued.scheduled_for is not None and as_utc(queued.scheduled_for) >= failed_due:
+            queued.scheduled_for = moved_attempt
+        queued.next_attempt_at = moved_attempt
+        queued.schedule_source = "QUEUE_SHIFTED_FAILURE"
+        record_event(
+            session,
+            queued,
+            "queue_shifted",
+            reason=(
+                "Временная ошибка доставки: очередь сдвинута за повторным "
+                f"касанием на {delay_minutes} мин."
+            ),
+        )
+        shifted += 1
+    return shifted
+
+
 async def record_failure(session: AsyncSession, state: LeadAutopilotState, reason: str) -> None:
+    failed_at = as_utc(state.next_attempt_at or utcnow())
     state.retry_count += 1
     state.last_touch_error = reason[:1000]
     if state.retry_count >= MAX_DELIVERY_FAILURES:
@@ -1163,6 +1252,13 @@ async def record_failure(session: AsyncSession, state: LeadAutopilotState, reaso
         reason=f"Отправка не удалась; повтор через {delay_minutes} мин.: {reason}",
     )
     await apply_working_hours(session, state)
+    await shift_queue_after_delivery_failure(
+        session,
+        state,
+        failed_at=failed_at,
+        retry_at=as_utc(state.next_attempt_at),
+        delay_minutes=delay_minutes,
+    )
 
 
 async def set_paused(

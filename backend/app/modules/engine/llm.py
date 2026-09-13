@@ -123,7 +123,10 @@ def build_instructions(
     context_block = (
         f"\n\nWhat this business is and what it offers (authoritative -- this is "
         f"what you are actually selling, follow it over any generic assumption "
-        f"about the industry): {business_context}"
+        f"about the industry): {business_context}\n"
+        "When explaining this offer to a client, use plain Russian: state the business "
+        "result first, then one or two concrete things the system does. Avoid CRM jargon "
+        "such as lead, funnel, touch or qualification unless the client used it first."
         if business_context.strip()
         else ""
     )

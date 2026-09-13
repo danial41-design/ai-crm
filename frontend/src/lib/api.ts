@@ -1,5 +1,9 @@
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
 
+export function apiUrl(path: string): string {
+  return `${API}${path}`;
+}
+
 /** Origin of the API, for URLs the backend returns as a path (e.g. webhook targets). */
 export function apiOrigin(): string {
   try {
@@ -108,7 +112,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Content-Type", "application/json");
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    return fetch(`${API}${path}`, { ...init, headers });
+    return fetch(apiUrl(path), { ...init, headers });
   };
 
   let response = await request(getToken());
