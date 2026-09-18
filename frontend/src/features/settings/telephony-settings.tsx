@@ -1,6 +1,6 @@
 "use client";
 
-import { Loader2, Pause, PhoneCall, Play, Save, ShieldCheck, Volume2 } from "lucide-react";
+import { Check, Loader2, Pause, PhoneCall, Play, Save, ShieldCheck, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Panel } from "@/components/ui/panel";
 import { api, apiUrl, getToken } from "@/lib/api";
@@ -140,11 +140,25 @@ export function TelephonySettings() {
           <div className="rounded-xl border border-line p-4">
             <div className="flex items-start gap-2"><Volume2 size={18} className="mt-0.5 text-accent" /><div><h3 className="text-[13px] font-bold text-heading">Голос AI-менеджера</h3><p className="mt-1 text-[12px] text-muted">Выберите голос для тестов и будущих AI-звонков. Ash, Echo и Onyx — варианты с мужским звучанием.</p></div></div>
             <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {VOICES.map((voice) => <div key={voice.value} className={`flex items-center gap-2 rounded-xl border p-2 ${settings.voice === voice.value ? "border-accent-border bg-accent-soft" : "border-line"}`}>
-                <button type="button" aria-label={`Прослушать ${voice.label}`} title={`Прослушать ${voice.label}`} onClick={() => void previewVoice(voice.value)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-panel text-muted hover:text-heading">
+              {VOICES.map((voice) => <div
+                key={voice.value}
+                role="radio"
+                aria-checked={settings.voice === voice.value}
+                tabIndex={canEdit ? 0 : -1}
+                onClick={() => canEdit && setSettings({ ...settings, voice: voice.value })}
+                onKeyDown={(event) => {
+                  if (canEdit && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    setSettings({ ...settings, voice: voice.value });
+                  }
+                }}
+                className={`flex cursor-pointer items-center gap-2 rounded-xl border p-2 transition-colors ${settings.voice === voice.value ? "border-accent-border bg-accent-soft" : "border-line hover:border-line-strong"} ${canEdit ? "" : "cursor-default"}`}
+              >
+                <button type="button" aria-label={`Прослушать ${voice.label}`} title={`Прослушать ${voice.label}`} onClick={(event) => { event.stopPropagation(); void previewVoice(voice.value); }} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-panel text-muted hover:text-heading">
                   {previewing === voice.value ? <Pause size={14} /> : <Play size={14} fill="currentColor" />}
                 </button>
-                <button type="button" disabled={!canEdit} onClick={() => setSettings({ ...settings, voice: voice.value })} className="min-w-0 text-left disabled:cursor-default"><b className="block text-[12px] text-heading">{voice.label}</b><span className="block truncate text-[10px] text-muted">{voice.hint}</span></button>
+                <div className="min-w-0 flex-1"><b className="block text-[12px] text-heading">{voice.label}</b><span className="block truncate text-[10px] text-muted">{voice.hint}</span></div>
+                {settings.voice === voice.value && <Check size={15} className="shrink-0 text-accent" aria-label="Выбрано" />}
               </div>)}
             </div>
             <p className="mt-3 text-[11px] text-faint">Нажмите ▶, чтобы прослушать. Выбранный голос сохранится после нажатия «Сохранить настройки».</p>

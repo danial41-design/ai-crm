@@ -210,8 +210,10 @@ def _instructions(
             "You are a sales conversation assistant writing the very FIRST message "
             "to a brand-new lead. Nobody has contacted this person yet and they have "
             "not contacted the business either -- this is cold outreach, not a "
-            "follow-up. Be transparent that this is the first outreach and give one "
-            "accurate reason from the business context why the offer could be useful. "
+            "follow-up. The purpose is to earn a reply, not to sell, book a meeting, "
+            "or present the company. Start with a relevant observation based only on "
+            "the prospect business activity supplied in the input. Give one practical "
+            "thought that may be useful to that activity, then end with one soft question. "
             "Never write as if the client initiated a conversation or as if you had "
             "already spoken. There was no prior request, promise, price discussion, "
             "discount, prepared offer, reminder, or agreement."
@@ -235,9 +237,9 @@ def _instructions(
     )
     if is_first_contact and sender_name.strip():
         sender_instruction = (
-            f"The owner-approved sender name is {sender_name.strip()!r}. Introduce yourself "
-            "once in the opening sentence using exactly this name; never use any other "
-            "personal name."
+            f"The owner-approved sender name is {sender_name.strip()!r}. Keep it available "
+            "for a later identity question, but do not introduce yourself in this first "
+            "message. Never use any other personal name."
         )
     else:
         sender_instruction = (
@@ -246,22 +248,31 @@ def _instructions(
             else "Do not introduce yourself again in this follow-up."
         )
     first_message_shape = (
-        "For this first outreach, follow this order: (1) a polite greeting; (2) a short "
-        "introduction with the approved sender name when one is supplied and the explicit "
-        "company or product name from the business context; (3) one concrete benefit tied "
-        "to this prospect's activity; (4) one simple question about how they currently find "
-        "or handle new clients. When a clear prospect activity is supplied in the input, "
-        "you MUST mention it naturally in the first message; generic wording such as "
-        "'businesses like yours' is not allowed. If it is vague or conflicts with the "
-        "company name, omit it instead of guessing. Never write the "
-        "database term "
-        "'ОКЭД', never mention the legal address or foundation date, and do not make claims "
-        "about the prospect that the input does not establish. Avoid vague questions such as "
-        "'Как вы относитесь к автоматизации?' and generic claims such as 'многие компании'."
-        " Describe the offer in a natural first-person company voice such as 'мы помогаем', "
-        "not as detached advertising copy such as 'CRM может помочь' or 'система сама делает'."
+        "For this first outreach, follow this order: (1) an optional polite greeting; "
+        "(2) one specific observation tied to the supplied prospect activity; (3) one "
+        "short useful operational thought; (4) one soft question or offer to share more. "
+        "Do not start any sentence with 'I', 'we', 'я' or 'мы'. Do not introduce the sender, "
+        "company, product, CRM, features, demo, meeting, price or purchase in this message. "
+        "This is acquaintance before selling. When a clear prospect activity is supplied, "
+        "mention it naturally; generic wording such as 'businesses like yours' is not "
+        "allowed. If the activity is missing, vague, or conflicts with the company name, "
+        "write a neutral observation about handling new customer enquiries without claiming "
+        "anything about this prospect. Never write the database term 'ОКЭД', never mention "
+        "the legal address or foundation date, and never invent research, cases, percentages, "
+        "industry averages, trends, links, facts or problems. Avoid vague questions such as "
+        "'Как вы относитесь к автоматизации?' and generic claims such as 'многие компании'. "
+        "A good shape is: relevant observation, useful thought, soft question. Vary the "
+        "wording and do not copy an example verbatim."
         if is_first_contact
         else ""
+    )
+    language_instruction = (
+        "For this first outreach, write in the same language and alphabet as the business "
+        "context. When it is Russian, write the entire message in Russian using Cyrillic."
+        if is_first_contact
+        else "For this follow-up, write in the same language and alphabet as the latest "
+        "meaningful client message in the conversation. The business context language must "
+        "not override the client's language; use it only when the client has not written yet."
     )
     return (
         f"{opening}{context_block}\n\n"
@@ -270,9 +281,8 @@ def _instructions(
         "price, discount, or promise. Use a company or service name only when it is "
         "explicitly present in the business context. Write naturally and directly, "
         "but never as if you are continuing an existing conversation.\n\n"
-        "Write the reply in the same language and alphabet as the business context. "
-        "When the business context is in Russian, write the entire reply in Russian "
-        "using Cyrillic; never begin the message with the English pronoun 'I' or mix "
+        f"{language_instruction} "
+        "Never begin a Russian message with the English pronoun 'I' or mix "
         "English words into a Russian sentence.\n\n"
         f"{first_message_shape}\n\n"
         f"Stage goal: {config.goal}\n"
@@ -384,9 +394,11 @@ async def _draft(
         for attempt in range(2):
             retry_note = (
                 "\n\nThe previous candidate was rejected because it falsely implied "
-                "a previous conversation. Rewrite it as an honest first outreach. "
+                "a previous conversation, focused on the sender, or used unverifiable proof. "
+                "Rewrite it as an honest acquaintance-first outreach about the prospect. "
                 "Do not mention a price list, discounts, preparation, a past request, "
-                "a promise, or prior contact."
+                "a promise, prior contact, percentages, links, research, cases, or trends. "
+                "Do not start a sentence with I, we, я, or мы."
                 if attempt and is_first_contact
                 else ""
             )

@@ -628,6 +628,10 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
             setForm(null);
             void refresh();
           }}
+          onOpenExisting={(leadId) => {
+            setForm(null);
+            setOpenId(leadId);
+          }}
           onRequestMove={requestMove}
         />
       )}

@@ -83,9 +83,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     };
     void load();
     const timer = window.setInterval(() => void load(), 30_000);
+    const onMessageRead = () => void load();
+    window.addEventListener("messages:read", onMessageRead);
     return () => {
       active = false;
       window.clearInterval(timer);
+      window.removeEventListener("messages:read", onMessageRead);
     };
   }, []);
 

@@ -618,11 +618,27 @@ async def create_client(
             )
         ).scalar_one_or_none()
         if duplicate:
+            # A duplicate number is useful only when the operator can find the
+            # existing card.  Resolve the lead inside the same tenant here;
+            # returning an id from another organization would be a data leak.
+            existing_lead = (
+                await session.execute(
+                    select(Lead.id, Lead.title)
+                    .where(
+                        Lead.organization_id == actor.organization_id,
+                        Lead.contact_id == duplicate,
+                    )
+                    .order_by(Lead.created_at.desc())
+                    .limit(1)
+                )
+            ).one_or_none()
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 {
                     "message": "Клиент с таким телефоном уже есть",
                     "contact_id": str(duplicate),
+                    "lead_id": str(existing_lead.id) if existing_lead else None,
+                    "lead_title": existing_lead.title if existing_lead else None,
                 },
             )
     contact = Contact(

@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 from fastapi.responses import Response
@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.api.deps import ActorDep, SessionDep
 from app.models import Organization
+from app.modules.calls.service import create_voice_preview
 from app.modules.memberships.service import list_memberships
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
@@ -13,7 +14,6 @@ from app.modules.organizations.schemas import (
     TelephonySettings,
     VoiceName,
 )
-from app.modules.calls.service import create_voice_preview
 from app.modules.organizations.service import (
     serialize_current,
     update_autopilot_settings,
@@ -64,7 +64,7 @@ async def update_telephony_settings_route(
 @router.get("/current/telephony/voice-preview")
 async def telephony_voice_preview(
     actor: ActorDep,
-    voice: VoiceName = Query(),
+    voice: Annotated[VoiceName, Query()],
 ) -> Response:
     """Short server-generated sample; API credentials never reach the browser."""
     actor.require("organization.read")

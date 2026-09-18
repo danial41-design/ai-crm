@@ -48,6 +48,12 @@ def test_rehearsal_prompt_contains_only_selected_tenant() -> None:
     assert "как я могу помочь?" in prompt
     assert "не являются согласием" in prompt
     assert "не звоните" in prompt
+    assert "WAITING_FOR_PERMISSION" in prompt
+    assert "до свидания" in prompt
+    assert "END_CALL" in prompt
+    assert "второго неясного ответа" in prompt
+    assert "Понятная иностранная речь не является ошибкой связи" in prompt
+    assert "Язык и согласие — разные вещи" in prompt
     assert "других организаций" in prompt
 
 

@@ -102,7 +102,16 @@ export function MessagesInbox() {
   }, [threadFilters]);
 
   const loadDetail = useCallback(async (contactId: string) => {
-    setDetail(await api<ThreadDetail>(`/messages/threads/${contactId}`));
+    const loaded = await api<ThreadDetail>(`/messages/threads/${contactId}`);
+    setDetail(loaded);
+    // Opening the conversation acknowledges the latest inbound message. Update
+    // this list immediately instead of leaving the badge until the next poll.
+    setThreads((current) =>
+      current.map((thread) =>
+        thread.contact_id === contactId ? { ...thread, needs_reply: false } : thread,
+      ),
+    );
+    window.dispatchEvent(new Event("messages:read"));
   }, []);
 
   useEffect(() => {
@@ -217,7 +226,7 @@ export function MessagesInbox() {
   }
 
   return (
-    <div className="flex h-full min-h-0 gap-4">
+    <div className="flex h-[calc(100dvh-92px)] min-h-0 gap-4 md:h-[calc(100dvh-112px)]">
       <aside
         className={`flex w-full min-w-0 flex-col rounded-2xl border border-line bg-panel md:w-[320px] md:shrink-0 ${
           selected ? "hidden md:flex" : "flex"

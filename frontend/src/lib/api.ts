@@ -21,6 +21,23 @@ function getRefreshToken(): string | null {
 
 export type AuthTokens = { access_token: string; refresh_token: string };
 
+/** An API failure with its safe response body preserved for contextual UI.
+ *
+ * Most callers only need `message`.  A few recoverable cases, such as a
+ * duplicate contact, need the tenant-scoped id supplied by the backend to let
+ * the operator open the existing card instead of guessing which one it is.
+ */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly data: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 export function storeTokens(tokens: AuthTokens, persistent = true): void {
   if (typeof window !== "undefined") {
     const target = persistent ? localStorage : sessionStorage;
@@ -128,7 +145,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(errorMessage(data));
+  if (!response.ok) throw new ApiError(errorMessage(data), response.status, data);
   return data as T;
 }
 

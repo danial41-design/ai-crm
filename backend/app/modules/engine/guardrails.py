@@ -16,6 +16,14 @@ _COLD_OUTREACH_CONTINUATION = re.compile(
     r"спрашивал(?:и)?|интересовал(?:ись)?)\b|\bготов(?:им|или)\b|"
     r"\bподготов(?:или|лен)\b|\bнов(?:ый|ую)\s+прайс\b|\bскидк\w*\b)"
 )
+# The first cold message is an observation about the recipient, not a monologue
+# about the sender. This stays deterministic because a prompt alone can drift.
+_SELF_FOCUSED_SENTENCE_START = re.compile(
+    r"(?iu)(?:^|[.!?]\s+)(?:я|мы|i|we)\b"
+)
+# No browsing or external evidence is available while the scheduler drafts a
+# first touch. Reject statistics and links instead of allowing invented proof.
+_UNVERIFIABLE_COLD_PROOF = re.compile(r"(?iu)(?:\d+(?:[.,]\d+)?\s*%|https?://|www\.)")
 _ORGANIZATION_MARKERS = frozenset({"тоо", "ип", "llp", "llc", "тОО".casefold()})
 
 
@@ -51,4 +59,9 @@ def sanitize_ai_reply(text: str) -> str:
 
 def is_safe_first_outreach(text: str) -> bool:
     """Return whether a draft can truthfully be sent as a first cold message."""
-    return bool(text.strip()) and _COLD_OUTREACH_CONTINUATION.search(text) is None
+    return (
+        bool(text.strip())
+        and _COLD_OUTREACH_CONTINUATION.search(text) is None
+        and _SELF_FOCUSED_SENTENCE_START.search(text) is None
+        and _UNVERIFIABLE_COLD_PROOF.search(text) is None
+    )

@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import AuditLog, Contact, Lead
+from app.models import AuditLog, Contact, Lead, LeadAutopilotState
 from app.modules.engine import schedule, touch
 from app.modules.engine.schemas import TurnResult
 from app.modules.organizations.schemas import AutopilotOrgSettings
@@ -93,6 +93,129 @@ async def test_delivery_failure_moves_later_autonomous_queue_but_keeps_explicit_
     assert second_later.schedule_source == "QUEUE_SHIFTED_FAILURE"
     assert as_utc(manual.next_attempt_at) == manual_original
     assert as_utc(client_time.next_attempt_at) == client_time_original
+
+
+async def test_separate_imports_append_to_one_queue_without_reusing_slots(fixture, monkeypatch):
+    fixture.organization.settings = {
+        "autopilot": {
+            "active_hours": None,
+            "send_pause_min_minutes": 5,
+            "send_pause_max_minutes": 5,
+        }
+    }
+    config = StageConfig.model_validate(
+        {"goal": "Заинтересовать", "touch": {"enabled": True, "max_touches": 3}}
+    )
+    pipeline, stage, _ = await fixture.add_pipeline(config)
+    now = utcnow()
+    entries = []
+    for index in range(4):
+        contact = Contact(
+            organization_id=fixture.organization.id,
+            first_name=f"Импорт {index}",
+            phone=f"+77020000{index:03d}",
+        )
+        fixture.session.add(contact)
+        await fixture.session.flush()
+        lead = Lead(
+            organization_id=fixture.organization.id,
+            contact_id=contact.id,
+            pipeline_id=pipeline.id,
+            stage_id=stage.id,
+            title=f"Импорт {index}",
+            status="OPEN",
+            custom_data={},
+        )
+        fixture.session.add(lead)
+        await fixture.session.flush()
+        entries.append((lead, stage))
+    monkeypatch.setattr(schedule.random, "randint", lambda _minimum, _maximum: 5)
+
+    await schedule.schedule_import_queue(
+        fixture.session,
+        entries[:2],
+        settings=AutopilotOrgSettings(
+            active_hours=None,
+            send_pause_min_minutes=5,
+            send_pause_max_minutes=5,
+        ),
+        timezone_name=fixture.organization.timezone,
+        now=now,
+    )
+    await schedule.schedule_import_queue(
+        fixture.session,
+        entries[2:],
+        settings=AutopilotOrgSettings(
+            active_hours=None,
+            send_pause_min_minutes=5,
+            send_pause_max_minutes=5,
+        ),
+        timezone_name=fixture.organization.timezone,
+        now=now,
+    )
+
+    states = [
+        await fixture.session.scalar(
+            select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead.id)
+        )
+        for lead, _stage in entries
+    ]
+    slots = [as_utc(state.next_attempt_at) for state in states if state is not None]
+    assert len(slots) == 4
+    assert all(
+        later - earlier >= timedelta(minutes=5)
+        for earlier, later in zip(slots, slots[1:], strict=False)
+    )
+
+
+async def test_queue_spacing_repair_removes_preexisting_collisions(fixture):
+    fixture.organization.settings = {
+        "autopilot": {
+            "active_hours": None,
+            "send_pause_min_minutes": 5,
+            "send_pause_max_minutes": 10,
+        }
+    }
+    config = StageConfig.model_validate(
+        {"goal": "Заинтересовать", "touch": {"enabled": True, "max_touches": 3}}
+    )
+    pipeline, stage, _ = await fixture.add_pipeline(config)
+    now = utcnow() + timedelta(minutes=10)
+    states = []
+    for index, offset in enumerate((0, 1, 3)):
+        contact = Contact(
+            organization_id=fixture.organization.id,
+            first_name=f"Коллизия {index}",
+            phone=f"+77030000{index:03d}",
+        )
+        fixture.session.add(contact)
+        await fixture.session.flush()
+        lead = Lead(
+            organization_id=fixture.organization.id,
+            contact_id=contact.id,
+            pipeline_id=pipeline.id,
+            stage_id=stage.id,
+            title=f"Коллизия {index}",
+            status="OPEN",
+            custom_data={},
+        )
+        fixture.session.add(lead)
+        await fixture.session.flush()
+        state = await schedule.ensure_state(fixture.session, lead, stage, now=now)
+        state.scheduled_for = now + timedelta(minutes=offset)
+        state.next_attempt_at = state.scheduled_for
+        state.schedule_source = "IMPORT_QUEUE"
+        states.append(state)
+
+    repaired = await schedule.repair_organization_queue_spacing(
+        fixture.session, fixture.organization, now=now
+    )
+
+    slots = [as_utc(state.next_attempt_at) for state in states]
+    assert repaired == 2
+    assert slots[0] == now
+    assert slots[1] - slots[0] >= timedelta(minutes=5)
+    assert slots[2] - slots[1] >= timedelta(minutes=5)
 
 
 async def test_default_archive_waits_and_inbound_restores_preserved_lead(fixture):

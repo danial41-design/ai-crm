@@ -64,6 +64,8 @@ def test_reactive_reply_prompt_carries_the_business_context() -> None:
         STAGE, {"neutral"}, "Стоматология: имплантация и лечение"
     )
     assert "Стоматология: имплантация и лечение" in instructions
+    assert "latest meaningful client message" in instructions
+    assert "Do not translate the client back" in instructions
 
 
 def test_the_prompt_asks_for_at_most_one_clarification() -> None:
@@ -104,8 +106,10 @@ def test_first_contact_prompt_uses_approved_sender_and_industry_personalization(
         sender_name="Даниял",
     )
     assert "Даниял" in instructions
-    assert "Introduce yourself" in instructions
-    assert "prospect's activity" in instructions
+    assert "do not introduce yourself" in instructions
+    assert "prospect activity" in instructions
+    assert "Do not start any sentence" in instructions
+    assert "never invent research" in instructions
     assert "Как вы относитесь к автоматизации?" in instructions
 
 
@@ -129,6 +133,7 @@ def test_reminder_prompt_also_forbids_self_introduction() -> None:
         business_context="",
     )
     assert "do not introduce yourself again" in instructions.casefold()
+    assert "latest meaningful client message" in instructions
 
 
 def test_an_available_material_tells_the_model_it_will_be_attached() -> None:
@@ -187,7 +192,7 @@ def test_first_contact_requires_activity_when_the_card_has_one() -> None:
     instructions = touch_module._instructions(
         STAGE, 0, 3, is_first_contact=True, business_context="Продаём IFlowCRM"
     )
-    assert "MUST mention it naturally" in instructions
+    assert "mention it naturally" in instructions
     assert "businesses like yours" in instructions
 
 

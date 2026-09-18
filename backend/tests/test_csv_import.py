@@ -1,7 +1,8 @@
 """CSV import: parsing, planning, preview and atomic apply.
 
-Planning is deterministic — the headers of the supported export are stable, so no
-model is consulted and the same file always imports the same way. Tests that need
+Planning is deterministic — header meaning and sampled contact values are mapped
+without depending on column position, so no model is consulted and the same file
+always imports the same way. Tests that need
 a particular plan pin it at `service.build_import_plan`; the rest run end to end
 with no stub at all.
 
@@ -349,6 +350,57 @@ def test_deterministic_plan_maps_headers_by_keyword_and_proposes_a_funnel() -> N
     assert plan.dedupe_key == "phone"
 
 
+def test_column_order_does_not_change_mapping() -> None:
+    rows = [
+        {
+            "Рабочая почта": "aigul@example.kz",
+            "Контактное лицо": "Айгуль",
+            "Номер для связи": "+77010000001",
+        }
+    ]
+    first = deterministic_plan(
+        headers=["Рабочая почта", "Контактное лицо", "Номер для связи"],
+        rows=rows,
+        pipeline_id=None,
+        existing_pipeline=None,
+    )
+    shuffled = deterministic_plan(
+        headers=["Номер для связи", "Рабочая почта", "Контактное лицо"],
+        rows=rows,
+        pipeline_id=None,
+        existing_pipeline=None,
+    )
+    first_mapping = {column.header: column.maps_to for column in first.columns}
+    shuffled_mapping = {column.header: column.maps_to for column in shuffled.columns}
+    assert first_mapping == shuffled_mapping == {
+        "Рабочая почта": "contact.email",
+        "Контактное лицо": "contact.first_name",
+        "Номер для связи": "contact.phone",
+    }
+
+
+def test_unknown_nonempty_column_is_preserved_as_custom_field() -> None:
+    plan = deterministic_plan(
+        headers=["ФИО клиента", "Связаться", "БИН", "Сфера деятельности"],
+        rows=[
+            {
+                "ФИО клиента": "Айгуль",
+                "Связаться": "+77010000001",
+                "БИН": "001234567890",
+                "Сфера деятельности": "Оптовая торговля",
+            }
+        ],
+        pipeline_id=None,
+        existing_pipeline=None,
+    )
+    mapped = {column.header: column.maps_to for column in plan.columns}
+    assert mapped["Связаться"] == "contact.phone"
+    assert mapped["Сфера деятельности"] == "company.okved"
+    assert mapped["БИН"].startswith("custom:import_")
+    custom = next(field for field in plan.custom_fields if field.name == "БИН")
+    assert custom.field_type == "text"
+
+
 def test_deterministic_plan_targets_the_fixed_pipeline_when_one_is_given() -> None:
     plan = deterministic_plan(
         headers=["Имя"],
@@ -630,6 +682,44 @@ async def test_import_needs_no_ai_provider_at_all() -> None:
             preview["expected_version"],
         )
         assert result["counts"]["leads_created"] == 2
+    finally:
+        await fixture.close()
+
+
+@pytest.mark.asyncio
+async def test_nonstandard_columns_import_end_to_end_without_order_dependency() -> None:
+    fixture = await Fixture().setup()
+    try:
+        csv_text = (
+            "БИН;Связаться;ФИО клиента;Сфера деятельности\n"
+            "001234567890;+77010000001;Айгуль;Оптовая торговля\n"
+        )
+        preview = await create_preview(
+            fixture.session,
+            fixture.actor,
+            ImportPreviewRequest(csv_base64=b64(csv_text), filename="any-order.csv"),
+        )
+        mapping = {
+            column["header"]: column["maps_to"]
+            for column in preview["preview"]["column_mapping"]
+        }
+        assert mapping["Связаться"] == "contact.phone"
+        assert mapping["ФИО клиента"] == "contact.first_name"
+        assert mapping["Сфера деятельности"] == "company.okved"
+        assert mapping["БИН"].startswith("custom:import_")
+
+        await apply_preview(
+            fixture.session,
+            fixture.actor,
+            UUID(preview["pending_action_id"]),
+            preview["expected_version"],
+        )
+        contact = (await fixture.session.execute(select(Contact))).scalars().one()
+        lead = (await fixture.session.execute(select(Lead))).scalars().one()
+        assert contact.first_name == "Айгуль"
+        assert contact.phone == "+77010000001"
+        assert "001234567890" in lead.custom_data.values()
+        assert "Основной ОКЭД: Оптовая торговля" in (lead.notes or "")
     finally:
         await fixture.close()
 

@@ -16,8 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.modules.onboarding.schemas import BlueprintField
 from app.modules.pipelines.stage_config import StageConfig
 
-#: What one CSV column may become. Keep in sync with the prompt in planner.py, which
-#: spells this vocabulary out for the model in plain language.
+#: What one CSV column may become. Keep in sync with the deterministic planner and
+#: normalization service; no model is allowed to invent storage destinations.
 MAPS_TO_PATTERN = (
     r"^(contact\.(first_name|last_name|phone|email|whatsapp|telegram|instagram)"
     r"|lead\.(title|notes|source|estimated_value|currency)"

@@ -67,8 +67,25 @@ async def try_acquire_queue_rebuild_lock(
     bind = session.bind
     if bind is None or bind.dialect.name != "postgresql":
         return True
-    key = int.from_bytes(organization_id.bytes[:8], byteorder="big", signed=True)
+    key = _queue_lock_key(organization_id)
     return bool(await session.scalar(select(func.pg_try_advisory_xact_lock(key))))
+
+
+def _queue_lock_key(organization_id: UUID) -> int:
+    return int.from_bytes(organization_id.bytes[:8], byteorder="big", signed=True)
+
+
+async def acquire_queue_write_lock(session: AsyncSession, organization_id: UUID) -> None:
+    """Serialize queue-tail writers for one tenant.
+
+    Imports and manual additions can arrive in parallel. Without a blocking
+    transaction lock both requests can observe the same tail and reserve the
+    same timestamp. SQLite tests need no database-specific lock.
+    """
+    bind = session.bind
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    await session.execute(select(func.pg_advisory_xact_lock(_queue_lock_key(organization_id))))
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,10 +236,18 @@ async def schedule_import_queue(
     timezone_name: str,
     now: datetime | None = None,
 ) -> None:
-    """Assign every newly imported lead a visible, independently due slot."""
-    slot = next_initiative_slot(
-        now or utcnow(), active_hours=settings.active_hours, timezone_name=timezone_name
-    )
+    """Append imported leads to the tenant's existing first-contact queue."""
+    if not entries:
+        return
+    organization_id = entries[0][0].organization_id
+    await acquire_queue_write_lock(session, organization_id)
+    organization = await session.get(Organization, organization_id)
+    if organization is not None:
+        slot = await first_touch_queue_slot(session, organization, now=now)
+    else:
+        slot = next_initiative_slot(
+            now or utcnow(), active_hours=settings.active_hours, timezone_name=timezone_name
+        )
     for lead, stage in entries:
         state = await ensure_state(session, lead, stage, now=slot)
         if state.first_touch_at is None and state.touch_status == PLANNED:
@@ -266,7 +291,9 @@ async def first_touch_queue_slot(
         Lead.ai_paused.is_(False),
         Lead.status == "OPEN",
         LeadAutopilotState.first_touch_at.is_(None),
-        LeadAutopilotState.touch_status == PLANNED,
+        # A failed first contact still occupies the same outbound lane, so a
+        # newly imported lead must be appended after it as well.
+        LeadAutopilotState.touch_status.in_((PLANNED, RETRY)),
         LeadAutopilotState.scheduled_for.is_not(None),
         LeadAutopilotState.schedule_source != "MANUAL",
     ]
@@ -318,7 +345,9 @@ async def compact_first_touch_queue(
         Lead.ai_paused.is_(False),
         Lead.contact_id.is_not(None),
         LeadAutopilotState.first_touch_at.is_(None),
-        LeadAutopilotState.touch_status == PLANNED,
+        # A pending first-contact retry occupies the same outbound lane and
+        # must move with the rest when a vacant slot is compacted.
+        LeadAutopilotState.touch_status.in_((PLANNED, RETRY)),
         LeadAutopilotState.next_attempt_at.is_not(None),
         LeadAutopilotState.schedule_source.not_in(("MANUAL", "MANUAL_NOW")),
     ]
@@ -379,6 +408,7 @@ async def schedule_new_first_touch(
     now: datetime | None = None,
 ) -> LeadAutopilotState:
     """Put a newly created lead at queue tail or make it the explicit next send."""
+    await acquire_queue_write_lock(session, organization.id)
     current = as_utc(now or utcnow())
     state = await ensure_state(session, lead, stage, now=current)
     if lead.ai_paused or state.first_touch_at is not None or state.touch_status != PLANNED:
@@ -467,6 +497,7 @@ async def prioritize_touch(
     worker still owns delivery, duplicate protection and working hours.  Human
     dates are left alone; only autonomous planned work is moved.
     """
+    await acquire_queue_write_lock(session, organization.id)
     current = as_utc(utcnow())
     state = await ensure_state(session, lead, stage, now=current)
     if lead.ai_paused:
@@ -507,18 +538,30 @@ async def prioritize_touch(
                     LeadAutopilotState.touch_status == PLANNED,
                     LeadAutopilotState.schedule_source.not_in(("MANUAL", "MANUAL_NOW")),
                 )
-                .order_by(LeadAutopilotState.next_attempt_at, LeadAutopilotState.scheduled_for, Lead.id)
+                .order_by(
+                    LeadAutopilotState.next_attempt_at,
+                    LeadAutopilotState.scheduled_for,
+                    Lead.id,
+                )
             )
         ).all()
     )
     for queued_stage, queued in rows:
-        if queued_stage.type != "OPEN" or not read_stage_config(queued_stage.settings).touch.enabled:
+        if (
+            queued_stage.type != "OPEN"
+            or not read_stage_config(queued_stage.settings).touch.enabled
+        ):
             continue
         queued.scheduled_for = slot
         queued.next_attempt_at = slot
         queued.schedule_source = "QUEUE_REBUILD"
         interval = random.randint(settings.send_pause_min_minutes, settings.send_pause_max_minutes)
-        record_event(session, queued, "queue_shifted", reason="Приоритетное касание поставлено перед очередью")
+        record_event(
+            session,
+            queued,
+            "queue_shifted",
+            reason="Приоритетное касание поставлено перед очередью",
+        )
         slot = next_initiative_slot(
             slot + timedelta(minutes=interval),
             active_hours=settings.active_hours,
@@ -534,6 +577,7 @@ async def enqueue_touch(
     organization: Organization,
 ) -> LeadAutopilotState:
     """Return a lead to the tail of the first-contact queue without jumping it."""
+    await acquire_queue_write_lock(session, organization.id)
     state = await ensure_state(session, lead, stage)
     if lead.ai_paused:
         raise ValueError("AI is paused for this lead")
@@ -576,7 +620,9 @@ async def requeue_organization_touches(
         Lead.status == "OPEN",
         Lead.ai_paused.is_(False),
         PipelineStage.type == "OPEN",
-        LeadAutopilotState.touch_status == PLANNED,
+        # Planned work and delivery retries share one outbound channel and
+        # therefore must be rebuilt as one queue.
+        LeadAutopilotState.touch_status.in_((PLANNED, RETRY)),
     ]
     if overdue_only:
         filters.append(
@@ -638,6 +684,112 @@ async def requeue_organization_touches(
     return requeued
 
 
+async def repair_organization_queue_spacing(
+    session: AsyncSession,
+    organization: Organization,
+    *,
+    now: datetime | None = None,
+    reason: str = "Коллизия расписания устранена",
+) -> int:
+    """Enforce the configured minimum gap across every autonomous touch lane.
+
+    Historic imports, delivery retries and recovery passes used to create
+    independent timelines. This pass moves only autonomous work forward and
+    preserves explicit human/client dates. It is idempotent: a healthy queue
+    causes no writes or timeline noise.
+    """
+    if not await try_acquire_queue_rebuild_lock(session, organization.id):
+        return 0
+    settings = read_autopilot_settings(organization.settings)
+    minimum_gap = timedelta(minutes=settings.send_pause_min_minutes)
+    if minimum_gap <= timedelta(0):
+        return 0
+    rows = list(
+        (
+            await session.execute(
+                select(LeadAutopilotState)
+                .join(Lead, Lead.id == LeadAutopilotState.lead_id)
+                .where(
+                    Lead.organization_id == organization.id,
+                    Lead.status == "OPEN",
+                    Lead.ai_paused.is_(False),
+                    LeadAutopilotState.touch_status.in_((PLANNED, RETRY)),
+                    LeadAutopilotState.next_attempt_at.is_not(None),
+                )
+                .order_by(
+                    LeadAutopilotState.next_attempt_at,
+                    LeadAutopilotState.scheduled_for,
+                    LeadAutopilotState.lead_id,
+                )
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    fixed_slots = sorted(
+        as_utc(state.next_attempt_at)
+        for state in rows
+        if state.schedule_source == "MANUAL"
+        or (state.followup_plan or {}).get("mode") == "client_time"
+    )
+    autonomous = [
+        state
+        for state in rows
+        if state.schedule_source != "MANUAL"
+        and (state.followup_plan or {}).get("mode") != "client_time"
+    ]
+    previous_slot: datetime | None = None
+    repaired = 0
+    for state in autonomous:
+        original = as_utc(state.next_attempt_at)
+        candidate = original
+        if previous_slot is not None and candidate < previous_slot + minimum_gap:
+            # A repair must obey the complete configured pacing range, not
+            # flatten a damaged queue to its minimum value (for example every
+            # five minutes when the owner selected 5-10).
+            candidate = previous_slot + timedelta(
+                minutes=random.randint(
+                    settings.send_pause_min_minutes,
+                    settings.send_pause_max_minutes,
+                )
+            )
+        candidate = next_initiative_slot(
+            candidate,
+            active_hours=settings.active_hours,
+            timezone_name=organization.timezone,
+        )
+        # A fixed appointment is an immovable reservation. If an autonomous
+        # slot lands within its safety window, put that slot after the
+        # appointment and keep the remaining autonomous order behind it.
+        while True:
+            conflict = next(
+                (slot for slot in fixed_slots if abs(slot - candidate) < minimum_gap),
+                None,
+            )
+            if conflict is None:
+                break
+            candidate = next_initiative_slot(
+                conflict
+                + timedelta(
+                    minutes=random.randint(
+                        settings.send_pause_min_minutes,
+                        settings.send_pause_max_minutes,
+                    )
+                ),
+                active_hours=settings.active_hours,
+                timezone_name=organization.timezone,
+            )
+        previous_slot = candidate
+        if candidate == original:
+            continue
+        if state.first_touch_at is None and state.scheduled_for is not None:
+            state.scheduled_for = candidate
+        state.next_attempt_at = candidate
+        state.schedule_source = "QUEUE_REPACED"
+        record_event(session, state, "queue_repaced", reason=reason)
+        repaired += 1
+    return repaired
+
+
 async def recover_overdue_queues(
     session: AsyncSession, *, now: datetime | None = None
 ) -> int:
@@ -652,6 +804,12 @@ async def recover_overdue_queues(
             now=current,
             overdue_only=True,
             reason="Пропущенные касания возвращены в очередь после запуска планировщика",
+        )
+        recovered += await repair_organization_queue_spacing(
+            session,
+            organization,
+            now=current,
+            reason="Очередь выровнена по минимальной паузе между касаниями",
         )
     return recovered
 
@@ -1157,6 +1315,7 @@ async def shift_queue_after_delivery_failure(
     organization = await session.get(Organization, state.organization_id)
     if organization is None:
         return 0
+    await acquire_queue_write_lock(session, organization.id)
     settings = read_autopilot_settings(organization.settings)
     failed_due = as_utc(failed_at)
     previous_slot = as_utc(retry_at)

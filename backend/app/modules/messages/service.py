@@ -81,6 +81,21 @@ def _contact_name(contact: Contact) -> str:
     return " ".join(part for part in (contact.first_name, contact.last_name) if part).strip()
 
 
+def _thread_needs_reply(contact: Contact, direction: str, occurred_at: datetime | None) -> bool:
+    """Whether the latest inbound message has not been opened in the CRM yet."""
+    if direction != DIRECTION_IN or occurred_at is None:
+        return False
+    value = (contact.custom_data or {}).get("messages_read_at")
+    if not isinstance(value, str):
+        return True
+    try:
+        read_at = as_utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    except ValueError:
+        # A malformed legacy value must never hide an unread client message.
+        return True
+    return read_at < as_utc(occurred_at)
+
+
 async def _lead_for_contact(
     session: AsyncSession, organization_id: UUID, contact_id: UUID
 ) -> Lead | None:
@@ -138,13 +153,11 @@ async def list_threads(
     )
     if actor.record_scope == RecordScope.ASSIGNED:
         stmt = stmt.where(Contact.responsible_membership_id == actor.membership_id)
-    if needs_reply:
-        # An inbound last message is the only server-side definition of "waiting":
-        # nobody has answered since the client wrote.
-        stmt = stmt.where(latest.c.direction == DIRECTION_IN)
-
-    rows = await session.execute(stmt.order_by(latest.c.occurred_at.desc()).limit(THREAD_LIMIT))
-    return [
+    # "Нужен ответ" is cleared by opening a thread, so it cannot be derived from
+    # direction alone. Keep the read timestamp on the tenant-scoped contact and
+    # filter after loading the latest message for each thread.
+    rows = await session.execute(stmt.order_by(latest.c.occurred_at.desc()).limit(THREAD_LIMIT * 10))
+    threads = [
         {
             "contact_id": str(contact.id),
             "name": _contact_name(contact) or contact.phone or "Без имени",
@@ -153,10 +166,13 @@ async def list_threads(
             "last_message": body,
             "last_direction": direction,
             "last_occurred_at": occurred_at.isoformat() if occurred_at else None,
-            "needs_reply": direction == DIRECTION_IN,
+            "needs_reply": _thread_needs_reply(contact, direction, occurred_at),
         }
         for contact, body, direction, last_channel, occurred_at in rows
     ]
+    if needs_reply:
+        threads = [thread for thread in threads if thread["needs_reply"]]
+    return threads[:THREAD_LIMIT]
 
 
 async def _visible_contact(session: AsyncSession, actor: ActorContext, contact_id: UUID) -> Contact:
@@ -192,6 +208,13 @@ async def list_thread(
         ).scalars()
     )
     rows.reverse()
+    latest_inbound = next((row for row in reversed(rows) if row.direction == DIRECTION_IN), None)
+    if latest_inbound is not None:
+        contact.custom_data = {
+            **(contact.custom_data or {}),
+            "messages_read_at": as_utc(latest_inbound.occurred_at).isoformat(),
+        }
+        await session.commit()
     return {
         "contact": {
             "id": str(contact.id),

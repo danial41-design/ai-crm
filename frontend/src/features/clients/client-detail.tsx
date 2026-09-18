@@ -317,6 +317,100 @@ export function ClientDetail({
         )}
       </div>
 
+      {workspace && (
+        <div className="px-5 pb-4">
+          <section className="rounded-[12px] border border-line bg-panel-subtle p-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[12.5px] font-semibold text-heading">
+                  {workspace.touch.touch_status === "DELETE_PENDING"
+                    ? "Запланировано удаление"
+                    : workspace.touch.touch_status === "ARCHIVED"
+                      ? "Архив: нет ответа"
+                      : workspace.touch.waiting_for_reply
+                        ? "Ожидание ответа клиента"
+                        : workspace.touch.first_touch_pending
+                          ? "Первое касание"
+                          : "План общения"}
+                </p>
+                <p className="mt-1 text-[12px] leading-snug text-muted">{touchLabel(workspace.touch)}</p>
+                {workspace.touch.followup_plan?.mode === "progressive" && (
+                  <p className="mt-1.5 text-[11.5px] leading-snug text-muted">
+                    Прогрессивная цепочка: {workspace.touch.followup_plan.intervals_days?.join(" → ")} дн. Отправлено{" "}
+                    {workspace.touch.followup_plan.completed ?? 0} из{" "}
+                    {workspace.touch.followup_plan.intervals_days?.length ?? 0}.
+                  </p>
+                )}
+                {workspace.touch.last_touch_error && (
+                  <p className="mt-1.5 text-[11.5px] text-warn">{workspace.touch.last_touch_error}</p>
+                )}
+                {workspace.touch.overdue_days > 0 && (
+                  <p className="mt-1.5 text-[11.5px] text-warn">Просрочено на {workspace.touch.overdue_days} дн.</p>
+                )}
+              </div>
+              <CalendarClock size={16} className="mt-0.5 shrink-0 text-muted" strokeWidth={1.8} />
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                aria-label="Дата следующего касания"
+                type="datetime-local"
+                value={touchAt}
+                onChange={(event) => setTouchAt(event.target.value)}
+                className="h-[36px] rounded-[8px] border border-line bg-panel px-2 text-[12px] text-fg outline-none"
+              />
+              <Button
+                size="sm"
+                disabled={!touchAt}
+                busy={busy}
+                onClick={() =>
+                  void guard(async () => {
+                    await api(`/leads/${leadId}/touch-plan`, {
+                      method: "PUT",
+                      body: JSON.stringify({ scheduled_for: new Date(touchAt).toISOString() }),
+                    });
+                    await refresh();
+                    onUpdated();
+                  }, "Не удалось назначить касание.")
+                }
+              >
+                {workspace.touch.touch_status === "ARCHIVED" ? "Вернуть в работу" : "Назначить"}
+              </Button>
+            </div>
+            {isStuck && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  busy={busy}
+                  onClick={() =>
+                    void guard(async () => {
+                      await api(`/leads/${leadId}/touch-now`, { method: "POST" });
+                      await refresh();
+                      onUpdated();
+                    }, "Не удалось поставить касание первым в очереди.")
+                  }
+                >
+                  Касание сейчас
+                </Button>
+                <Button
+                  size="sm"
+                  busy={busy}
+                  onClick={() =>
+                    void guard(async () => {
+                      await api(`/leads/${leadId}/touch-queue`, { method: "POST" });
+                      await refresh();
+                      onUpdated();
+                    }, "Не удалось вернуть лид в очередь.")
+                  }
+                >
+                  В очередь
+                </Button>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
       <nav className="sticky top-0 z-10 flex gap-1 border-y border-line bg-panel px-4 py-1.5">
         {tabs.map(([value, label, count]) => (
           <button
@@ -339,102 +433,6 @@ export function ClientDetail({
         <div className="px-5 py-4">
           {tab === "data" && (
             <form onSubmit={save} className="space-y-4">
-              {/* --- Autopilot plan --- */}
-              <section className="rounded-[12px] border border-line bg-panel-subtle p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[12.5px] font-semibold text-heading">
-                      {workspace.touch.touch_status === "DELETE_PENDING"
-                        ? "Запланировано удаление"
-                        : workspace.touch.touch_status === "ARCHIVED"
-                          ? "Архив: нет ответа"
-                          : workspace.touch.waiting_for_reply
-                            ? "Ожидание ответа клиента"
-                            : workspace.touch.first_touch_pending
-                              ? "Первое касание"
-                              : "План общения"}
-                    </p>
-                    <p className="mt-1 text-[12px] leading-snug text-muted">{touchLabel(workspace.touch)}</p>
-                    {workspace.touch.followup_plan?.mode === "progressive" && (
-                      <p className="mt-1.5 text-[11.5px] leading-snug text-muted">
-                        Прогрессивная цепочка: {workspace.touch.followup_plan.intervals_days?.join(" → ")} дн. Отправлено{" "}
-                        {workspace.touch.followup_plan.completed ?? 0} из{" "}
-                        {workspace.touch.followup_plan.intervals_days?.length ?? 0}.
-                      </p>
-                    )}
-                    {workspace.touch.followup_plan?.transition_error && (
-                      <p className="mt-1.5 text-[11.5px] text-warn">{workspace.touch.followup_plan.transition_error}</p>
-                    )}
-                    {workspace.touch.last_touch_error && (
-                      <p className="mt-1.5 text-[11.5px] text-warn">{workspace.touch.last_touch_error}</p>
-                    )}
-                    {workspace.touch.overdue_days > 0 && (
-                      <p className="mt-1.5 text-[11.5px] text-warn">
-                        Просрочено на {workspace.touch.overdue_days} дн.
-                      </p>
-                    )}
-                  </div>
-                  <CalendarClock size={16} className="mt-0.5 shrink-0 text-muted" strokeWidth={1.8} />
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <input
-                    aria-label="Дата следующего касания"
-                    type="datetime-local"
-                    value={touchAt}
-                    onChange={(event) => setTouchAt(event.target.value)}
-                    className="h-[30px] rounded-[8px] border border-line bg-panel px-2 text-[12px] text-fg outline-none"
-                  />
-                  <Button
-                    size="sm"
-                    disabled={!touchAt}
-                    busy={busy}
-                    onClick={() =>
-                      void guard(async () => {
-                        await api(`/leads/${leadId}/touch-plan`, {
-                          method: "PUT",
-                          body: JSON.stringify({ scheduled_for: new Date(touchAt).toISOString() }),
-                        });
-                        await refresh();
-                        onUpdated();
-                      }, "Не удалось назначить касание.")
-                    }
-                  >
-                    {workspace.touch.touch_status === "ARCHIVED" ? "Вернуть в работу" : "Назначить"}
-                  </Button>
-                </div>
-                {isStuck && (
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      busy={busy}
-                      onClick={() =>
-                        void guard(async () => {
-                          await api(`/leads/${leadId}/touch-now`, { method: "POST" });
-                          await refresh();
-                          onUpdated();
-                        }, "Не удалось поставить касание первым в очереди.")
-                      }
-                    >
-                      Касание сейчас
-                    </Button>
-                    <Button
-                      size="sm"
-                      busy={busy}
-                      onClick={() =>
-                        void guard(async () => {
-                          await api(`/leads/${leadId}/touch-queue`, { method: "POST" });
-                          await refresh();
-                          onUpdated();
-                        }, "Не удалось вернуть лид в очередь.")
-                      }
-                    >
-                      В очередь
-                    </Button>
-                  </div>
-                )}
-              </section>
-
               {workspace.touch.attention_required && (
                 <section className="flex items-start justify-between gap-3 rounded-[12px] border border-warn-border bg-warn-soft p-3">
                   <span className="flex min-w-0 gap-2 text-[12.5px] text-warn">

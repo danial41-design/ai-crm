@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSession } from "@/components/layout/session";
 import { Button, FIELD, Field } from "@/components/ui/controls";
 import { Sheet } from "@/components/ui/overlay";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import type { Company, Contact, Lead, Member, Stage } from "@/lib/contracts";
 import {
   ClientContactsEditor,
@@ -150,6 +150,7 @@ export function ClientFormModal({
   contactFields,
   onClose,
   onSaved,
+  onOpenExisting,
   onRequestMove,
 }: {
   mode: Mode;
@@ -165,6 +166,8 @@ export function ClientFormModal({
   contactFields: readonly CustomFieldDef[];
   onClose: () => void;
   onSaved: () => void;
+  /** Opens the existing tenant lead after duplicate-phone detection. */
+  onOpenExisting: (leadId: string) => void;
   /** The confirmed stage-change path, shared with the board and the bulk bar. */
   onRequestMove: (leadId: string, stageId: string, version: number) => Promise<void>;
 }) {
@@ -184,14 +187,36 @@ export function ClientFormModal({
   const [ownerId, setOwnerId] = useState(editing ? (row.lead.responsible_membership_id ?? "") : "");
   const [amount, setAmount] = useState(editing && row.lead.estimated_value !== null ? String(row.lead.estimated_value) : "");
   const [notes, setNotes] = useState(editing ? (row.lead.notes ?? "") : "");
+  // A new IFlow lead always enters the durable first-contact scheduler.  Keep
+  // the choice in the creation form, rather than silently using the backend
+  // default, so the operator understands whether it joins the tail or takes
+  // the next available slot.
+  const [firstTouchMode, setFirstTouchMode] = useState<"queue" | "now">("queue");
+  const [queueTime, setQueueTime] = useState<string | null>(null);
   const [leadCustom, setLeadCustom] = useState<Record<string, unknown>>(editing ? { ...row.lead.custom_data } : {});
   const [contactCustom, setContactCustom] = useState<Record<string, unknown>>({ ...(contact?.custom_data ?? {}) });
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [duplicateLead, setDuplicateLead] = useState<{ id: string; title: string } | null>(null);
 
   const currency = (editing ? row.lead.currency : null) ?? org?.currency ?? "";
   const title = [lastName.trim(), firstName.trim()].filter(Boolean).join(" ").trim();
+
+  useEffect(() => {
+    if (editing || !stageId) return;
+    let active = true;
+    void api<{ scheduled_for: string }>(`/leads/first-touch-preview?stage_id=${encodeURIComponent(stageId)}`)
+      .then((result) => {
+        if (active) setQueueTime(result.scheduled_for);
+      })
+      .catch(() => {
+        if (active) setQueueTime(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [editing, stageId]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -211,6 +236,7 @@ export function ClientFormModal({
 
     setBusy(true);
     setError("");
+    setDuplicateLead(null);
     try {
       const contactBody = {
         first_name: firstName.trim(),
@@ -237,6 +263,7 @@ export function ClientFormModal({
           body: JSON.stringify({
             contact: contactBody,
             lead: { ...leadBody, pipeline_id: pipelineId, stage_id: stageId },
+            first_touch_mode: firstTouchMode,
           }),
         });
         onSaved();
@@ -272,6 +299,18 @@ export function ClientFormModal({
       }
       onSaved();
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409 && reason.data && typeof reason.data === "object") {
+        const detail = (reason.data as { detail?: unknown }).detail;
+        if (detail && typeof detail === "object") {
+          const payload = detail as { lead_id?: unknown; lead_title?: unknown };
+          if (typeof payload.lead_id === "string") {
+            setDuplicateLead({
+              id: payload.lead_id,
+              title: typeof payload.lead_title === "string" ? payload.lead_title : "существующего лида",
+            });
+          }
+        }
+      }
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить клиента.");
     } finally {
       setBusy(false);
@@ -535,6 +574,46 @@ export function ClientFormModal({
                 </div>
               </Section>
 
+              <Section
+                title="Первое касание"
+                hint="Выберите, как ИИ добавит нового лида в общую очередь."
+              >
+                <div className="space-y-2 rounded-xl border border-line bg-subtle p-3">
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg p-1 text-[13px] text-fg">
+                    <input
+                      type="radio"
+                      name="first_touch_mode"
+                      value="queue"
+                      checked={firstTouchMode === "queue"}
+                      onChange={() => setFirstTouchMode("queue")}
+                    />
+                    <span>
+                      <b className="font-semibold">Поставить в очередь</b>
+                      <span className="mt-0.5 block text-[11px] text-muted">
+                        {queueTime
+                          ? `Первое касание: ${new Date(queueTime).toLocaleString("ru-RU")}`
+                          : "Рассчитываем ближайший свободный слот…"}
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg p-1 text-[13px] text-fg">
+                    <input
+                      type="radio"
+                      name="first_touch_mode"
+                      value="now"
+                      checked={firstTouchMode === "now"}
+                      onChange={() => setFirstTouchMode("now")}
+                    />
+                    <span>
+                      <b className="font-semibold">Каснуться сейчас</b>
+                      <span className="mt-0.5 block text-[11px] text-muted">
+                        Лид займёт следующий слот, а остальные касания сдвинутся без коллизий.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </Section>
+
               <Section title="Примечание" hint="Например: ОКЭД, сфера бизнеса или важные детали для ИИ.">
                 <label className="block">
                   <span className="sr-only">Примечание</span>
@@ -578,6 +657,14 @@ export function ClientFormModal({
             <p role="alert" className="rounded-[10px] border border-danger-border bg-danger-soft p-3 text-[13px] text-danger">
               {error}
             </p>
+          )}
+          {duplicateLead && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-info-border bg-info-soft p-3 text-[13px] text-fg">
+              <span>Номер уже прикреплён к карточке «{duplicateLead.title}».</span>
+              <Button size="sm" variant="primary" onClick={() => onOpenExisting(duplicateLead.id)}>
+                Открыть карточку
+              </Button>
+            </div>
           )}
         </div>
       </Sheet>

@@ -586,6 +586,16 @@ async def test_threads_group_by_contact_and_flag_waiting_replies(fixture: Fixtur
     assert [item["name"] for item in only_waiting] == ["Ждёт"]
 
 
+async def test_opening_inbound_thread_marks_it_read(fixture: Fixture) -> None:
+    await fixture.add_message(fixture.actor, fixture.contact, "Подскажите условия", "IN", minutes=1)
+    assert (await list_threads(fixture.session, fixture.actor))[0]["needs_reply"] is True
+
+    await list_thread(fixture.session, fixture.actor, fixture.contact.id)
+
+    assert (await list_threads(fixture.session, fixture.actor))[0]["needs_reply"] is False
+    assert await list_threads(fixture.session, fixture.actor, needs_reply=True) == []
+
+
 async def test_deleting_a_thread_keeps_the_contact_but_removes_its_messages(fixture: Fixture) -> None:
     await fixture.add_message(fixture.actor, fixture.contact, "Первое", "IN")
     await fixture.add_message(fixture.actor, fixture.contact, "Ответ", "OUT")

@@ -20,5 +20,12 @@ def test_first_outreach_rejects_fake_previous_context() -> None:
         "Сейчас как раз готовим новый прайс-лист и уточняем скидки."
     )
     assert is_safe_first_outreach(
-        "Пишу впервые: помогаем автоматизировать работу с лидами. Интересно узнать подробнее?"
+        "В сфере логистики обращения часто приходят из разных каналов. "
+        "Интересно узнать, как их можно собирать в одном месте?"
     )
+
+
+def test_first_outreach_rejects_sender_first_copy_and_unverified_proof() -> None:
+    assert not is_safe_first_outreach("Мы автоматизируем продажи. Хотите узнать подробнее?")
+    assert not is_safe_first_outreach("Полезный факт: расходы снижаются на 22%.")
+    assert not is_safe_first_outreach("Подборка по отрасли: https://example.com/report")

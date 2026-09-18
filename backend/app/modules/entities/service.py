@@ -287,7 +287,14 @@ async def list_entities(
         stmt = stmt.where(
             or_(*(getattr(model, field).ilike(f"%{query}%") for field in search_fields))
         )
-    rows = (await session.execute(stmt.limit(200))).scalars()
+    # The leads screen renders a contact alongside every lead.  Keeping only
+    # the first 200 contacts meant an imported organization with, say, 589
+    # leads showed «Нет контактов» for everyone after that arbitrary cut-off,
+    # even though `lead.contact_id` and the phone were valid.  The lead board
+    # itself supports 2,000 rows, so its supporting contact projection must
+    # cover the same bound.
+    limit = 2_000 if kind == "contacts" else 200
+    rows = (await session.execute(stmt.order_by(model.created_at.desc()).limit(limit))).scalars()
     return [serialize(row) for row in rows]
 
 
