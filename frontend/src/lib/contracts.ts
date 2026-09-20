@@ -494,8 +494,15 @@ export type ThreadMessage = {
 };
 
 export type ThreadDetail = {
-  contact: { id: string; name: string; phone: string | null };
+  contact: {
+    id: string;
+    name: string;
+    phone: string | null;
+    instagram?: string | null;
+    lead_id?: string | null;
+  };
   messages: ThreadMessage[];
+  reply_channel: "whatsapp" | "instagram";
 };
 
 export type Integration = {
@@ -504,10 +511,14 @@ export type Integration = {
   status: "CONNECTED" | "DISCONNECTED" | "ERROR";
   credential_ref: string | null;
   config: {
-    base_url: string;
-    session: string;
+    base_url?: string;
+    session?: string;
     phone?: string;
     push_name?: string;
+    account_id?: string;
+    username?: string;
+    name?: string;
+    api_version?: string;
   };
   last_error: string | null;
 };
@@ -652,7 +663,14 @@ export type EducationRecord = {
   branch_external_id: string;
   entity_type: string;
   data: Record<string, unknown>;
+  display?: Record<string, unknown>;
   updated_at: string | null;
+};
+
+export type InstagramConnected = {
+  integration: Integration;
+  webhook_path: string;
+  verify_token: string;
 };
 
 export type FinanceKind =

@@ -10,6 +10,7 @@ from app.modules.calls.service import create_voice_preview
 from app.modules.memberships.service import list_memberships
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
+    OnboardingPreferences,
     OrganizationUpdate,
     TelephonySettings,
     VoiceName,
@@ -18,6 +19,7 @@ from app.modules.organizations.service import (
     serialize_current,
     update_autopilot_settings,
     update_current,
+    update_onboarding_preferences,
     update_telephony_settings,
 )
 
@@ -81,3 +83,10 @@ async def update_current_organization(
     data: OrganizationUpdate, actor: ActorDep, session: SessionDep
 ) -> dict[str, Any]:
     return await update_current(session, actor, data)
+
+
+@router.put("/current/onboarding")
+async def update_onboarding_preferences_route(
+    data: OnboardingPreferences, actor: ActorDep, session: SessionDep
+) -> OnboardingPreferences:
+    return await update_onboarding_preferences(session, actor, data)

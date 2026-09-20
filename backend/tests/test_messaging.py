@@ -49,6 +49,7 @@ from app.modules.integrations.service import (
     refresh_status,
     resolve_secret,
     serialize,
+    verify_instagram_signature,
 )
 from app.modules.messages import service as messages_service
 from app.modules.messages.router import _conversation_chat_id
@@ -61,6 +62,28 @@ from app.modules.messages.service import (
     send_message,
 )
 from app.shared.time import utcnow
+
+
+async def _instagram_integration(
+    fixture: "Fixture", monkeypatch: pytest.MonkeyPatch
+) -> Integration:
+    monkeypatch.setenv("INSTAGRAM_TEST_TOKEN", "instagram-access-token")
+    monkeypatch.setenv("META_TEST_SECRET", "meta-app-secret")
+    integration = Integration(
+        organization_id=fixture.actor.organization_id,
+        provider="instagram",
+        status="CONNECTED",
+        credential_ref="env:INSTAGRAM_TEST_TOKEN",
+        config={
+            "account_id": "17841400000000000",
+            "api_version": "v25.0",
+            "app_secret_ref": "env:META_TEST_SECRET",
+            "connected_by_membership_id": str(fixture.actor.membership_id),
+        },
+    )
+    fixture.session.add(integration)
+    await fixture.session.commit()
+    return integration
 
 
 async def make_session() -> tuple[AsyncSession, AsyncEngine]:
@@ -596,7 +619,9 @@ async def test_opening_inbound_thread_marks_it_read(fixture: Fixture) -> None:
     assert await list_threads(fixture.session, fixture.actor, needs_reply=True) == []
 
 
-async def test_deleting_a_thread_keeps_the_contact_but_removes_its_messages(fixture: Fixture) -> None:
+async def test_deleting_a_thread_keeps_the_contact_but_removes_its_messages(
+    fixture: Fixture,
+) -> None:
     await fixture.add_message(fixture.actor, fixture.contact, "Первое", "IN")
     await fixture.add_message(fixture.actor, fixture.contact, "Ответ", "OUT")
 
@@ -894,3 +919,108 @@ def test_integration_serialisation_never_carries_a_secret() -> None:
     payload = serialize(integration)
     assert "deadbeef" not in str(payload)
     assert "connected_by_membership_id" not in str(payload)
+
+
+async def test_instagram_inbound_binds_only_an_existing_tenant_contact(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    integration = await _instagram_integration(fixture, monkeypatch)
+    fixture.contact.instagram = "@acme_client"
+    fixture.other_contact.instagram = "@acme_client"
+    await fixture.session.commit()
+
+    async def profile(*args: Any, **kwargs: Any) -> dict[str, str]:
+        return {"id": "ig-scoped-1", "username": "acme_client", "name": "Acme"}
+
+    monkeypatch.setattr(messages_service, "get_sender_profile", profile)
+    message = await messages_service.record_instagram_inbound(
+        fixture.session,
+        fixture.actor,
+        integration,
+        sender_id="ig-scoped-1",
+        body="Здравствуйте",
+        external_id="mid-instagram-1",
+    )
+
+    assert message is not None
+    assert message.organization_id == fixture.actor.organization_id
+    assert message.contact_id == fixture.contact.id
+    assert message.channel == "instagram"
+    assert fixture.contact.custom_data["instagram_scoped_id"] == "ig-scoped-1"
+
+
+async def test_instagram_cannot_start_a_conversation(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _instagram_integration(fixture, monkeypatch)
+    fixture.contact.custom_data = {"instagram_scoped_id": "ig-scoped-1"}
+    await fixture.session.commit()
+
+    with pytest.raises(HTTPException) as raised:
+        await send_message(
+            fixture.session,
+            fixture.actor,
+            MessageSend(
+                contact_id=fixture.contact.id,
+                body="Холодное сообщение",
+                channel="instagram",
+            ),
+        )
+    assert raised.value.status_code == 409
+    assert "после входящего" in str(raised.value.detail)
+
+
+async def test_instagram_reply_uses_scoped_id_inside_the_response_window(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _instagram_integration(fixture, monkeypatch)
+    fixture.contact.custom_data = {"instagram_scoped_id": "ig-scoped-1"}
+    fixture.session.add(
+        Message(
+            organization_id=fixture.actor.organization_id,
+            contact_id=fixture.contact.id,
+            channel="instagram",
+            direction="IN",
+            body="Можно подробнее?",
+            occurred_at=utcnow(),
+        )
+    )
+    await fixture.session.commit()
+    delivered: dict[str, str] = {}
+
+    async def send(*args: Any) -> str:
+        delivered["recipient"] = str(args[2])
+        delivered["body"] = str(args[3])
+        return "mid-out-1"
+
+    monkeypatch.setattr(messages_service, "send_instagram_text", send)
+    result = await send_message(
+        fixture.session,
+        fixture.actor,
+        MessageSend(
+            contact_id=fixture.contact.id,
+            body="Конечно, расскажу.",
+            channel="instagram",
+        ),
+    )
+    assert delivered == {"recipient": "ig-scoped-1", "body": "Конечно, расскажу."}
+    assert result["channel"] == "instagram"
+
+
+def test_instagram_webhook_signature_is_verified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import hmac
+
+    monkeypatch.setenv("META_TEST_SECRET", "meta-app-secret")
+    integration = Integration(
+        organization_id=uuid4(),
+        provider="instagram",
+        status="CONNECTED",
+        config={"app_secret_ref": "env:META_TEST_SECRET"},
+    )
+    body = b'{"object":"instagram"}'
+    digest = hmac.new(b"meta-app-secret", body, hashlib.sha256).hexdigest()
+    assert verify_instagram_signature(integration, body, f"sha256={digest}")
+    assert not verify_instagram_signature(integration, body + b" ", f"sha256={digest}")

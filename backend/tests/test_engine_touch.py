@@ -12,6 +12,7 @@ from app.models import Contact, Lead, LeadAutopilotState, Message
 from app.modules.engine import schedule as touch_schedule
 from app.modules.engine import touch as touch_module
 from app.modules.engine.schemas import TurnResult
+from app.modules.organizations.schemas import write_workspace_profile
 from app.modules.pipelines.stage_config import StageConfig
 from app.shared.time import as_utc, utcnow
 from tests.test_engine import Fixture, stub_reply, stub_send
@@ -58,6 +59,28 @@ async def fixture() -> Any:
         yield created
     finally:
         await created.close()
+
+
+@pytest.mark.asyncio
+async def test_scan_due_does_not_load_alfa_only_leads(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await fixture.connect_waha(monkeypatch)
+    pipeline, stage, _ = await fixture.add_pipeline(TOUCH_STAGE)
+    _contact, lead = await fixture.add_lead(pipeline, stage)
+    fixture.organization.settings = write_workspace_profile(
+        fixture.organization.settings, "ALFA"
+    )
+    await fixture.session.commit()
+    sent = stub_send(monkeypatch)
+
+    result = await touch_module.scan_due(fixture.session)
+
+    assert result["sent"] == 0
+    assert sent == []
+    assert await fixture.session.scalar(
+        select(LeadAutopilotState).where(LeadAutopilotState.lead_id == lead.id)
+    ) is None
 
 
 async def _run_a_turn(

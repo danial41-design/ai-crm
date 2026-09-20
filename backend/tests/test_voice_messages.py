@@ -145,7 +145,7 @@ async def test_download_media_rewrites_waha_localhost_url(monkeypatch: pytest.Mo
             return None
 
     class FakeClient:
-        async def __aenter__(self) -> "FakeClient":
+        async def __aenter__(self) -> FakeClient:
             return self
 
         async def __aexit__(self, *args: object) -> None:
@@ -222,6 +222,8 @@ async def test_transcribe_voice_parses_the_text_field(monkeypatch: pytest.Monkey
             return {"text": "  Здравствуйте, интересует ваш продукт  "}
 
     class FakeClient:
+        request_data: dict[str, str] = {}
+
         async def __aenter__(self) -> FakeClient:
             return self
 
@@ -229,11 +231,20 @@ async def test_transcribe_voice_parses_the_text_field(monkeypatch: pytest.Monkey
             return None
 
         async def post(self, *args: object, **kwargs: object) -> FakeResponse:
+            self.request_data = kwargs["data"]  # type: ignore[assignment]
             return FakeResponse()
 
-    monkeypatch.setattr(transcription_module.httpx, "AsyncClient", lambda **_: FakeClient())
-    text = await transcription_module.transcribe_voice(b"audiobytes", "audio/ogg")
+    client = FakeClient()
+    monkeypatch.setattr(transcription_module.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(settings, "openai_transcription_model", "gpt-4o-transcribe")
+    text = await transcription_module.transcribe_voice(
+        b"audiobytes", "audio/ogg", context="IFlowCRM · нефтехимия"
+    )
     assert text == "Здравствуйте, интересует ваш продукт"
+    assert client.request_data["model"] == "gpt-4o-transcribe"
+    assert client.request_data["temperature"] == "0"
+    assert "русском, казахском" in client.request_data["prompt"]
+    assert "нефтехимия" in client.request_data["prompt"]
 
 
 async def test_transcribe_voice_returns_none_on_provider_error(
@@ -355,8 +366,12 @@ async def test_a_voice_note_is_transcribed_and_stored_as_text(
         assert url == "/api/files/voice1.ogg"
         return b"audiobytes", "audio/ogg"
 
-    async def fake_transcribe(data: bytes, mimetype: str) -> str:
+    async def fake_transcribe(
+        data: bytes, mimetype: str, *, context: str | None = None
+    ) -> str:
         assert data == b"audiobytes"
+        assert mimetype == "audio/ogg"
+        assert context is not None
         return "Здравствуйте, хочу узнать цену"
 
     monkeypatch.setattr(messages_service, "download_media", fake_download)
@@ -386,7 +401,10 @@ async def test_a_failed_transcription_becomes_a_placeholder_not_a_dropped_messag
     async def fake_download(config: Any, api_key: str, url: str) -> tuple[bytes, str]:
         return b"audiobytes", "audio/ogg"
 
-    async def fake_transcribe(data: bytes, mimetype: str) -> None:
+    async def fake_transcribe(
+        data: bytes, mimetype: str, *, context: str | None = None
+    ) -> None:
+        del data, mimetype, context
         return None
 
     monkeypatch.setattr(messages_service, "download_media", fake_download)
@@ -446,7 +464,10 @@ async def test_webhook_lets_a_captionless_voice_note_through(
     async def fake_download(config: Any, api_key: str, url: str) -> tuple[bytes, str]:
         return b"audiobytes", "audio/ogg"
 
-    async def fake_transcribe(data: bytes, mimetype: str) -> str:
+    async def fake_transcribe(
+        data: bytes, mimetype: str, *, context: str | None = None
+    ) -> str:
+        del data, mimetype, context
         return "Здравствуйте"
 
     monkeypatch.setattr(messages_service, "download_media", fake_download)

@@ -22,8 +22,8 @@ export function LoginVisual() {
 export function RegistrationVisual() {
   return <aside className="registration-visual auth-page-enter" aria-hidden="true">
     <div className="registration-orbit"><span>AI</span><i/><i/><i/></div>
-    <p className="auth-eyebrow">От регистрации до готовой CRM</p><h2>Ваш процесс.<br/>Усиленный AI.</h2>
-    <p>IFlowCRM предложит структуру воронки и сценарии общения после создания пространства.</p>
-    <div className="registration-path"><span className="is-active">01 <b>Аккаунт</b></span><i/><span>02 <b>Компания</b></span><i/><span>03 <b>Настройка AI</b></span></div>
+    <p className="auth-eyebrow">От выбора продукта до готовой CRM</p><h2>Одна платформа.<br/>Три режима работы.</h2>
+    <p>Выберите IFlowCRM, AlfaCRM или гибрид — регистрация сразу подготовит подходящую структуру.</p>
+    <div className="registration-path"><span className="is-active">01 <b>Продукт</b></span><i/><span>02 <b>Аккаунт</b></span><i/><span>03 <b>Компания</b></span><i/><span>04 <b>Настройка</b></span></div>
   </aside>;
 }

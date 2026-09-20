@@ -51,7 +51,7 @@ from app.modules.integrations.waha import (
 )
 from app.modules.messages.schemas import MessageSend
 from app.modules.messages.service import send_message
-from app.modules.organizations.schemas import read_autopilot_settings
+from app.modules.organizations.schemas import read_autopilot_settings, read_workspace_profile
 from app.modules.organizations.service import claim_send_slot, in_active_hours
 from app.modules.outreach.service import already_delivered, send_client_message
 from app.modules.pipelines.stage_config import StageConfig, read_stage_config
@@ -64,6 +64,13 @@ JOB_NAME = "autopilot.touch"
 
 BATCH_LIMIT = 200
 PHONE_SEPARATORS = ",;|/\\\n\r"
+
+
+def _autopilot_is_active(organization: Organization) -> bool:
+    return (
+        read_workspace_profile(organization.settings) != "ALFA"
+        and read_autopilot_settings(organization.settings).ai_enabled
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,10 +123,14 @@ async def _initial_queue_forecasts(
     organizations = {
         organization.id: organization
         for organization in (await session.execute(select(Organization))).scalars()
+        if _autopilot_is_active(organization)
     }
+    active_ids = set(organizations)
     pending_by_org: dict[UUID, int] = {}
     horizon_by_org: dict[UUID, Any] = {}
     for organization_id, stage_id, count in counts:
+        if organization_id not in active_ids:
+            continue
         stage = stages.get(stage_id)
         if stage is None:
             continue
@@ -486,6 +497,8 @@ async def run_touch(session: AsyncSession, organization_id: UUID, lead_id: UUID)
     organization = await session.get(Organization, organization_id)
     if organization is None:
         return TouchOutcome("skipped", "organization not found")
+    if read_workspace_profile(organization.settings) == "ALFA":
+        return TouchOutcome("skipped", "autopilot unavailable for AlfaCRM workspace")
     org_settings = read_autopilot_settings(organization.settings)
     if not org_settings.ai_enabled:
         return TouchOutcome("skipped", "autopilot disabled for organization")
@@ -858,6 +871,17 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
     await session.commit()
 
     capacity_forecasts, capacity_state_changed = await _initial_queue_forecasts(session)
+    active_organization_ids = set(capacity_forecasts)
+    if not active_organization_ids:
+        return {
+            "sent": 0,
+            "drafted": 0,
+            "skipped": 0,
+            "failed": 0,
+            "deleted": 0,
+            "archived": 0,
+            "requeued": requeued,
+        }
     normal_organizations = {
         organization_id
         for organization_id, forecast in capacity_forecasts.items()
@@ -895,6 +919,7 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
                 .join(PipelineStage, PipelineStage.id == Lead.stage_id)
                 .outerjoin(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
                 .where(
+                    Lead.organization_id.in_(active_organization_ids),
                     Lead.status == "OPEN",
                     Lead.ai_paused.is_(False),
                     PipelineStage.type == "OPEN",
@@ -945,6 +970,7 @@ async def scan_due(session: AsyncSession, limit: int = BATCH_LIMIT) -> dict[str,
                 select(Lead.id, Lead.organization_id, LeadAutopilotState)
                 .join(LeadAutopilotState, LeadAutopilotState.lead_id == Lead.id)
                 .where(
+                    Lead.organization_id.in_(active_organization_ids),
                     Lead.status == "OPEN",
                     Lead.ai_paused.is_(False),
                     Lead.contact_id.is_not(None),

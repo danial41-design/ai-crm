@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Database,
   Download,
+  Instagram,
   Loader2,
   MessageSquare,
   QrCode,
@@ -21,6 +22,7 @@ import { api, apiOrigin } from "@/lib/api";
 import type {
   AlfaCRMImportJob,
   Integration,
+  InstagramConnected,
   WahaConnected,
   WahaQrResponse,
   WahaQrSessionStatus,
@@ -357,6 +359,112 @@ function WebhookCard({ result }: { result: WahaConnected }) {
   );
 }
 
+function InstagramSetup({
+  integration,
+  result,
+  busy,
+  onConnected,
+  onCheck,
+  onDisconnect,
+}: {
+  integration?: Integration;
+  result: InstagramConnected | null;
+  busy: boolean;
+  onConnected: (result: InstagramConnected) => void;
+  onCheck: () => void;
+  onDisconnect: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setSaving(true);
+    setError("");
+    try {
+      const connected = await api<InstagramConnected>("/integrations/instagram", {
+        method: "POST",
+        body: JSON.stringify({
+          account_id: String(form.get("account_id") ?? "").trim(),
+          api_version: String(form.get("api_version") ?? "v25.0").trim(),
+          credential_ref: String(form.get("credential_ref") ?? "").trim(),
+          app_secret_ref: String(form.get("app_secret_ref") ?? "").trim(),
+        }),
+      });
+      onConnected(connected);
+      setOpen(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Instagram не подключился.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Panel className="p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-start gap-4">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#833AB4]/15 via-[#E1306C]/15 to-[#FCAF45]/20 text-[#E1306C]">
+            <Instagram size={25} />
+          </div>
+          <div>
+            <div className="flex items-center gap-2.5">
+              <b className="text-[16px] font-bold text-heading">Instagram Direct</b>
+              <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${integration ? STATUS_TONE[integration.status] : STATUS_TONE.DISCONNECTED}`}>
+                {integration ? STATUS_LABEL[integration.status] : "Не подключено"}
+              </span>
+            </div>
+            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">
+              ИИ отвечает на входящие сообщения действующих клиентов. Первым писать в Instagram канал не будет.
+            </p>
+            {integration?.config.username && (
+              <p className="mt-2 text-[12px] font-medium text-heading">@{integration.config.username}</p>
+            )}
+            {integration?.last_error && <p className="mt-2 text-[12px] text-danger">{integration.last_error}</p>}
+          </div>
+        </div>
+        <div className="flex gap-2">
+          {integration && (
+            <>
+              <button type="button" disabled={busy} onClick={onCheck} className="inline-flex items-center gap-2 rounded-xl border border-line px-3.5 py-2 text-[12px] font-semibold hover:bg-subtle disabled:opacity-50">
+                {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Проверить
+              </button>
+              <button type="button" disabled={busy} onClick={onDisconnect} className="inline-flex items-center gap-2 rounded-xl border border-danger-border px-3.5 py-2 text-[12px] font-semibold text-danger hover:bg-danger-soft disabled:opacity-50"><Trash2 size={14} /> Отключить</button>
+            </>
+          )}
+          <button type="button" onClick={() => setOpen((value) => !value)} className="rounded-xl bg-solid px-4 py-2.5 text-[13px] font-bold text-solid-fg hover:bg-solid-hover">
+            {integration ? "Переподключить" : "Подключить"}
+          </button>
+        </div>
+      </div>
+
+      {result && (
+        <div className="mt-5 rounded-xl border border-warn-border bg-warn-soft p-4 text-[12px]">
+          <b className="text-heading">Добавьте вебхук в Meta App Dashboard</b>
+          <p className="mt-1 text-muted">Эти данные показываются один раз. Подпишитесь на событие <code>messages</code>.</p>
+          <div className="mt-3 space-y-2">
+            <div><span className="font-semibold text-muted">Callback URL</span><div className="mt-1 break-all rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono">{apiOrigin()}{result.webhook_path}</div></div>
+            <div><span className="font-semibold text-muted">Verify token</span><div className="mt-1 break-all rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono">{result.verify_token}</div></div>
+          </div>
+        </div>
+      )}
+
+      {open && (
+        <form onSubmit={submit} className="mt-5 grid gap-3 border-t border-line pt-5 md:grid-cols-2">
+          <label className="text-[12px] text-muted">ID профессионального Instagram-аккаунта<input required name="account_id" inputMode="numeric" defaultValue={integration?.config.account_id} className={`${FIELD} mt-1`} /></label>
+          <label className="text-[12px] text-muted">Версия Graph API<input required name="api_version" defaultValue={integration?.config.api_version ?? "v25.0"} className={`${FIELD} mt-1`} /></label>
+          <label className="text-[12px] text-muted">Переменная с Access Token<input required name="credential_ref" defaultValue={integration?.credential_ref ?? "env:INSTAGRAM_ACCESS_TOKEN"} pattern="env:[A-Z][A-Z0-9_]{2,63}" className={`${FIELD} mt-1`} /></label>
+          <label className="text-[12px] text-muted">Переменная с App Secret<input required name="app_secret_ref" defaultValue="env:META_APP_SECRET" pattern="env:[A-Z][A-Z0-9_]{2,63}" className={`${FIELD} mt-1`} /></label>
+          {error && <p className="rounded-xl border border-danger-border bg-danger-soft p-3 text-[12px] text-danger md:col-span-2">{error}</p>}
+          <div className="md:col-span-2"><button disabled={saving} type="submit" className="inline-flex items-center gap-2 rounded-xl bg-solid px-5 py-2.5 text-[13px] font-bold text-solid-fg disabled:opacity-50">{saving && <Loader2 size={15} className="animate-spin" />} Проверить и подключить</button></div>
+        </form>
+      )}
+    </Panel>
+  );
+}
+
 function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [hostname, setHostname] = useState("");
@@ -477,6 +585,7 @@ function AlfaCRMImportCard({ onImported }: { onImported: () => Promise<void> }) 
 export function IntegrationsSettings() {
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [connected, setConnected] = useState<WahaConnected | null>(null);
+  const [instagramConnected, setInstagramConnected] = useState<InstagramConnected | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [forceRestart, setForceRestart] = useState(false);
   const [showManual, setShowManual] = useState(false);
@@ -519,13 +628,15 @@ export function IntegrationsSettings() {
   }
 
   async function disconnect(integration: Integration) {
-    if (!confirm("Вы уверены, что хотите отключить WhatsApp?")) return;
+    const title = integration.provider === "instagram" ? "Instagram" : "WhatsApp";
+    if (!confirm(`Вы уверены, что хотите отключить ${title}?`)) return;
     setBusyId(integration.id);
     setError("");
     try {
       await api(`/integrations/${integration.id}`, { method: "DELETE" });
-      setIntegrations([]);
+      setIntegrations((current) => current.filter((item) => item.id !== integration.id));
       setConnected(null);
+      if (integration.provider === "instagram") setInstagramConnected(null);
       await load();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Отключить канал не удалось.");
@@ -544,6 +655,7 @@ export function IntegrationsSettings() {
   }
 
   const wahaIntegration = integrations.find((i) => i.provider === "waha");
+  const instagramIntegration = integrations.find((i) => i.provider === "instagram");
 
   return (
     <div className="space-y-6">
@@ -556,6 +668,18 @@ export function IntegrationsSettings() {
       {connected && <WebhookCard result={connected} />}
 
       <AlfaCRMImportCard onImported={load} />
+
+      <InstagramSetup
+        integration={instagramIntegration}
+        result={instagramConnected}
+        busy={busyId === instagramIntegration?.id}
+        onConnected={(result) => {
+          setInstagramConnected(result);
+          void load();
+        }}
+        onCheck={() => instagramIntegration && void check(instagramIntegration)}
+        onDisconnect={() => instagramIntegration && void disconnect(instagramIntegration)}
+      />
 
       {/* Main WhatsApp Card */}
       <Panel className="p-6">

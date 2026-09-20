@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Message, Organization, OutboxEvent
 from app.modules.engine.turn import run_turn
-from app.modules.organizations.schemas import read_autopilot_settings
+from app.modules.organizations.schemas import read_autopilot_settings, read_workspace_profile
 from app.shared import idempotency
 from app.shared.time import as_utc, utcnow
 
@@ -32,9 +32,19 @@ RECENT_WINDOW = timedelta(hours=1)
 
 
 async def _recent_message_events(session: AsyncSession, limit: int) -> list[OutboxEvent]:
+    organizations = list((await session.execute(select(Organization))).scalars())
+    active_ids = [
+        organization.id
+        for organization in organizations
+        if read_workspace_profile(organization.settings) != "ALFA"
+        and read_autopilot_settings(organization.settings).ai_enabled
+    ]
+    if not active_ids:
+        return []
     rows = await session.execute(
         select(OutboxEvent)
         .where(
+            OutboxEvent.organization_id.in_(active_ids),
             OutboxEvent.event_type == "message.received",
             OutboxEvent.created_at >= utcnow() - RECENT_WINDOW,
         )

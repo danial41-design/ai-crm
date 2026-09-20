@@ -4,7 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 #: Only channels the CRM can actually deliver on are accepted.
-CHANNELS = ("whatsapp",)
+CHANNELS = ("whatsapp", "instagram")
 
 DIRECTION_IN = "IN"
 DIRECTION_OUT = "OUT"
@@ -15,7 +15,7 @@ class MessageSend(BaseModel):
 
     contact_id: UUID
     body: str = Field(min_length=1, max_length=4000)
-    channel: str = Field(default="whatsapp", pattern=r"^whatsapp$")
+    channel: str = Field(default="whatsapp", pattern=r"^(whatsapp|instagram)$")
 
 
 class WahaWebhookEvent(BaseModel):

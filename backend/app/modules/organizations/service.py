@@ -10,6 +10,7 @@ from app.core.context import ActorContext
 from app.models import Organization
 from app.modules.organizations.schemas import (
     AutopilotOrgSettings,
+    OnboardingPreferences,
     OrganizationUpdate,
     TelephonySettings,
     WorkspaceProfile,
@@ -179,6 +180,33 @@ async def update_workspace_profile(
     )
     await session.commit()
     return serialize_current(organization)
+
+
+async def update_onboarding_preferences(
+    session: AsyncSession,
+    actor: ActorContext,
+    data: OnboardingPreferences,
+) -> OnboardingPreferences:
+    """Persist the setup questionnaire without mixing it into CRM records."""
+    actor.require("organization.update")
+    organization = await session.get(Organization, actor.organization_id)
+    if organization is None:
+        raise ValueError("organization not found")
+    before = (organization.settings or {}).get("onboarding")
+    payload = data.model_dump(mode="json")
+    organization.settings = {**(organization.settings or {}), "onboarding": payload}
+    add_audit(
+        session,
+        actor,
+        action="organization.onboarding_preferences_update",
+        entity_type="organization",
+        entity_id=organization.id,
+        old_values=before if isinstance(before, dict) else None,
+        new_values=payload,
+        reason="Saved profile-specific onboarding preferences",
+    )
+    await session.commit()
+    return data
 
 
 def in_active_hours(active_hours: tuple[int, int] | None, timezone_name: str) -> bool:

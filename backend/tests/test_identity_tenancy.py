@@ -28,6 +28,7 @@ from app.models import (
 )
 from app.modules.auth.schemas import LoginRequest, RefreshRequest, RegisterRequest
 from app.modules.auth.service import login, refresh, register
+from app.modules.organizations.schemas import read_autopilot_settings, read_workspace_profile
 
 
 async def make_session() -> tuple[AsyncSession, AsyncEngine]:
@@ -99,6 +100,32 @@ async def test_registration_provisions_default_rbac_catalog() -> None:
             )
             == 1
         )
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_registration_persists_selected_product_profile() -> None:
+    session, engine = await make_session()
+    async with session:
+        response = await register(
+            session,
+            RegisterRequest(
+                email="alfa-owner@example.com",
+                password="correct-horse-battery-staple",
+                full_name="Alfa Owner",
+                organization_name="Учебный центр",
+                country="kz",
+                city="Шымкент",
+                timezone="Asia/Almaty",
+                currency="kzt",
+                business_type="Подготовительные курсы к ЕНТ",
+                workspace_profile="ALFA",
+            ),
+        )
+        organization = await session.get(Organization, response.organization_id)
+        assert organization is not None
+        assert read_workspace_profile(organization.settings) == "ALFA"
+        assert read_autopilot_settings(organization.settings).ai_enabled is False
     await engine.dispose()
 
 

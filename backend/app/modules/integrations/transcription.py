@@ -15,7 +15,15 @@ import httpx
 
 from app.core.config import settings
 
-TIMEOUT_SECONDS = 30.0
+TIMEOUT_SECONDS = 60.0
+MAX_CONTEXT_CHARS = 900
+
+TRANSCRIPTION_GUIDANCE = (
+    "Точно расшифруй неформальное голосовое сообщение WhatsApp. Речь может быть "
+    "на русском, казахском или смешанной. Сохраняй смысл, имена, названия компаний, "
+    "технические термины, марки, числа и проценты. Расставь пунктуацию. Не исправляй "
+    "содержание, не цензурируй разговорную речь и ничего не добавляй от себя."
+)
 
 #: Matches the mimetype patterns WAHA sends for a WhatsApp voice note; used only to
 #: pick a sane filename extension for the multipart upload.
@@ -38,7 +46,19 @@ def _extension(mimetype: str) -> str:
     return "ogg"
 
 
-async def transcribe_voice(data: bytes, mimetype: str) -> str | None:
+def _transcription_prompt(context: str | None) -> str:
+    clean_context = " ".join(str(context or "").split())[:MAX_CONTEXT_CHARS]
+    if not clean_context:
+        return TRANSCRIPTION_GUIDANCE
+    return (
+        f"{TRANSCRIPTION_GUIDANCE} Возможные термины из контекста организации: "
+        f"{clean_context}. Используй их только если они действительно слышны в записи."
+    )
+
+
+async def transcribe_voice(
+    data: bytes, mimetype: str, *, context: str | None = None
+) -> str | None:
     if not data or not settings.openai_api_key:
         return None
     filename = f"voice.{_extension(mimetype)}"
@@ -48,7 +68,12 @@ async def transcribe_voice(data: bytes, mimetype: str) -> str | None:
                 "https://api.openai.com/v1/audio/transcriptions",
                 headers={"Authorization": f"Bearer {settings.openai_api_key}"},
                 files={"file": (filename, data, mimetype or "audio/ogg")},
-                data={"model": settings.openai_transcription_model},
+                data={
+                    "model": settings.openai_transcription_model,
+                    "prompt": _transcription_prompt(context),
+                    "temperature": "0",
+                    "response_format": "json",
+                },
             )
     except httpx.HTTPError:
         return None

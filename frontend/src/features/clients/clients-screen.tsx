@@ -1,8 +1,8 @@
 "use client";
 
 import { LayoutGrid, List, Plus, RefreshCw, Sparkles, Users, Workflow } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import { PendingActionModal } from "@/components/pending-action-modal";
 import { useWorkspaceSearch } from "@/components/layout/workspace-shell";
 import { useSession } from "@/components/layout/session";
@@ -67,6 +67,8 @@ function download(name: string, content: string, type: string) {
  */
 export function ClientsScreen({ initialView = "list" }: { initialView?: View }) {
   const router = useRouter();
+  const requestedLeadId = useSearchParams().get("lead");
+  const requestedContactId = useSearchParams().get("contact");
   const { query, setQuery, openAI } = useWorkspaceSearch();
   const { leads, contacts, pipelines, companies, customFields, contactFields, loading, error, reload } = useClients();
   const { owners, canReadMembers, byMembership } = useOwners();
@@ -90,6 +92,19 @@ export function ClientsScreen({ initialView = "list" }: { initialView?: View }) 
   const [busy, setBusy] = useState(false);
   const [showingStuck, setShowingStuck] = useState(false);
   const [notice, setNotice] = useState<{ tone: "warn" | "danger" | "info"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!requestedLeadId && !requestedContactId) return;
+    const requested = leads.find(
+      (lead) => lead.id === requestedLeadId || lead.contact_id === requestedContactId,
+    );
+    if (!requested) return;
+    // A link from Messages must show the real card in its stage, not merely land
+    // the operator on a filtered list where the lead may be invisible.
+    setPipelineId(requested.pipeline_id);
+    setView("board");
+    setOpenId(requested.id);
+  }, [leads, requestedContactId, requestedLeadId]);
 
   const boards = useMemo(() => pipelines.filter((item) => item.entity_type === "lead"), [pipelines]);
   const activePipelineId = pipelineId || boards[0]?.id || "";

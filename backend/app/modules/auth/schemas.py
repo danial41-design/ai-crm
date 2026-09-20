@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
@@ -13,6 +14,7 @@ class RegisterRequest(BaseModel):
     timezone: str = Field(min_length=1, max_length=64)
     currency: str = Field(min_length=3, max_length=3)
     business_type: str = Field(min_length=1, max_length=120)
+    workspace_profile: Literal["IFLOW", "ALFA", "HYBRID"] = "HYBRID"
 
 
 class LoginRequest(BaseModel):

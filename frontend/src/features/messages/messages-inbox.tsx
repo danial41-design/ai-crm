@@ -1,7 +1,7 @@
 "use client";
 
 import { Loader2, MessageSquare, Mic, RefreshCw, Search, Send, Sparkles, Trash2 } from "lucide-react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TabButton } from "@/components/ui/tab-button";
 import { api } from "@/lib/api";
@@ -11,7 +11,10 @@ import { AiDraftDialog } from "./ai-draft-dialog";
 /** Inbound messages arrive by webhook, so the panel has to ask rather than be told. */
 const POLL_MS = 15_000;
 
-const CHANNEL_LABELS: Record<string, string> = { whatsapp: "WhatsApp" };
+const CHANNEL_LABELS: Record<string, string> = {
+  whatsapp: "WhatsApp",
+  instagram: "Instagram",
+};
 
 function time(value: string | null): string {
   if (!value) return "";
@@ -77,6 +80,7 @@ function DialogRow({
 }
 
 export function MessagesInbox() {
+  const router = useRouter();
   const [threads, setThreads] = useState<MessageThread[]>([]);
   const [detail, setDetail] = useState<ThreadDetail | null>(null);
   // Arriving from a board card ("Переписка") preselects that conversation. Read once
@@ -197,7 +201,11 @@ export function MessagesInbox() {
     try {
       await api("/messages", {
         method: "POST",
-        body: JSON.stringify({ contact_id: selected, body }),
+        body: JSON.stringify({
+          contact_id: selected,
+          body,
+          channel: openThread?.reply_channel ?? "whatsapp",
+        }),
       });
       setDraft("");
       await Promise.all([loadDetail(selected), loadThreads()]);
@@ -294,17 +302,26 @@ export function MessagesInbox() {
               >
                 ←
               </button>
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-subtle text-[11px] font-bold text-muted">
-                {initials(openThread.contact.name) || "?"}
-              </span>
-              <div className="min-w-0">
-                <b className="block truncate text-[14px] font-semibold text-heading">
-                  {openThread.contact.name}
-                </b>
-                <p className="truncate text-[11px] text-muted">
-                  {openThread.contact.phone ?? "Номер не указан"}
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => router.push(`/leads?contact=${openThread.contact.id}`)}
+                title="Открыть лида в воронке"
+                className="flex min-w-0 items-center gap-3 rounded-xl text-left outline-none hover:bg-hovered focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-subtle text-[11px] font-bold text-muted">
+                  {initials(openThread.contact.name) || "?"}
+                </span>
+                <span className="min-w-0 pr-1">
+                  <b className="block truncate text-[14px] font-semibold text-heading hover:text-accent">
+                    {openThread.contact.name}
+                  </b>
+                  <span className="block truncate text-[11px] text-muted">
+                    {openThread.reply_channel === "instagram"
+                      ? `Instagram: @${String(openThread.contact.instagram ?? "").replace(/^@/, "") || "клиент"}`
+                      : openThread.contact.phone ?? "Номер не указан"}
+                  </span>
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => void loadDetail(openThread.contact.id)}

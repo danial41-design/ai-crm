@@ -36,14 +36,14 @@ from app.modules.engine.prospect import (
 )
 from app.modules.engine.schemas import TurnResult
 from app.modules.engine.templates import render_template
-from app.modules.integrations.service import require_waha
+from app.modules.integrations.service import require_messaging_integration
 from app.modules.knowledge.retrieval import MAX_FRAGMENT_CHARS, MAX_FRAGMENTS
 from app.modules.knowledge.retrieval import search as search_materials
 from app.modules.leads.schemas import LeadMove
 from app.modules.leads.service import move_lead
 from app.modules.messages.schemas import DIRECTION_IN, MessageSend
 from app.modules.messages.service import send_message
-from app.modules.organizations.schemas import read_autopilot_settings
+from app.modules.organizations.schemas import read_autopilot_settings, read_workspace_profile
 from app.modules.outreach.service import send_client_message
 from app.modules.pipelines.stage_config import SAFETY_TRIGGERS, FactScope, read_stage_config
 from app.shared.audit import add_audit
@@ -212,6 +212,8 @@ async def run_turn(
     organization = await session.get(Organization, organization_id)
     if organization is None:
         return TurnOutcome("skipped", "autopilot disabled for organization")
+    if read_workspace_profile(organization.settings) == "ALFA":
+        return TurnOutcome("skipped", "autopilot unavailable for AlfaCRM workspace")
     org_settings = read_autopilot_settings(organization.settings)
     if not org_settings.ai_enabled:
         # The org-wide switch is a hard kill for every autonomous action, reactive
@@ -220,9 +222,11 @@ async def run_turn(
         return TurnOutcome("skipped", "autopilot disabled for organization")
 
     try:
-        integration, _waha_config, _api_key = await require_waha(session, organization_id)
+        integration = await require_messaging_integration(
+            session, organization_id, incoming.channel
+        )
     except HTTPException:
-        return TurnOutcome("skipped", "no WhatsApp channel connected")
+        return TurnOutcome("skipped", f"no {incoming.channel} channel connected")
     membership_id = (integration.config or {}).get("connected_by_membership_id")
     try:
         actor: ActorContext = await resolve_principal(
@@ -356,7 +360,12 @@ async def run_turn(
     conditions = resolved.conditions
 
     reply_sent = False
-    if reply_text and material is not None and attach_material:
+    if (
+        reply_text
+        and material is not None
+        and attach_material
+        and incoming.channel == "whatsapp"
+    ):
         await send_client_message(
             session,
             actor,
@@ -370,7 +379,11 @@ async def run_turn(
         await send_message(
             session,
             actor,
-            MessageSend(contact_id=contact.id, body=reply_text[:4000]),
+            MessageSend(
+                contact_id=contact.id,
+                body=reply_text[:4000],
+                channel=incoming.channel,
+            ),
             source=SOURCE,
         )
         reply_sent = True

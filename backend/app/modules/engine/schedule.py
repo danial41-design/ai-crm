@@ -25,7 +25,11 @@ from app.models import (
     Organization,
     PipelineStage,
 )
-from app.modules.organizations.schemas import AutopilotOrgSettings, read_autopilot_settings
+from app.modules.organizations.schemas import (
+    AutopilotOrgSettings,
+    read_autopilot_settings,
+    read_workspace_profile,
+)
 from app.modules.pipelines.stage_config import StageConfig, read_stage_config
 from app.shared.time import as_utc, utcnow
 
@@ -798,6 +802,11 @@ async def recover_overdue_queues(
     organizations = list((await session.execute(select(Organization))).scalars())
     recovered = 0
     for organization in organizations:
+        if (
+            read_workspace_profile(organization.settings) == "ALFA"
+            or not read_autopilot_settings(organization.settings).ai_enabled
+        ):
+            continue
         recovered += await requeue_organization_touches(
             session,
             organization,

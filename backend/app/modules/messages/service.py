@@ -8,7 +8,7 @@ conversations they are responsible for.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -26,12 +26,15 @@ from app.models import (
     Integration,
     Lead,
     Message,
+    Organization,
     PipelineStage,
 )
 from app.modules.engine import schedule as touch_schedule
 from app.modules.engine.guardrails import sanitize_ai_reply
 from app.modules.entities.service import serialize
-from app.modules.integrations.service import require_waha
+from app.modules.integrations.instagram import InstagramError, get_sender_profile
+from app.modules.integrations.instagram import send_text as send_instagram_text
+from app.modules.integrations.service import require_instagram, require_waha
 from app.modules.integrations.transcription import transcribe_voice
 from app.modules.integrations.waha import (
     WahaError,
@@ -44,6 +47,7 @@ from app.modules.integrations.waha import (
     send_text,
 )
 from app.modules.messages.schemas import DIRECTION_IN, DIRECTION_OUT, MessageSend
+from app.modules.organizations.schemas import read_autopilot_settings
 from app.modules.outbox.service import emit
 from app.shared.audit import add_audit
 from app.shared.time import as_utc, utcnow
@@ -156,7 +160,9 @@ async def list_threads(
     # "Нужен ответ" is cleared by opening a thread, so it cannot be derived from
     # direction alone. Keep the read timestamp on the tenant-scoped contact and
     # filter after loading the latest message for each thread.
-    rows = await session.execute(stmt.order_by(latest.c.occurred_at.desc()).limit(THREAD_LIMIT * 10))
+    rows = await session.execute(
+        stmt.order_by(latest.c.occurred_at.desc()).limit(THREAD_LIMIT * 10)
+    )
     threads = [
         {
             "contact_id": str(contact.id),
@@ -215,11 +221,14 @@ async def list_thread(
             "messages_read_at": as_utc(latest_inbound.occurred_at).isoformat(),
         }
         await session.commit()
+    lead = await _lead_for_contact(session, actor.organization_id, contact.id)
     return {
         "contact": {
             "id": str(contact.id),
             "name": _contact_name(contact) or contact.phone or "Без имени",
             "phone": contact.phone,
+            "instagram": contact.instagram,
+            "lead_id": str(lead.id) if lead else None,
         },
         "messages": [
             {
@@ -232,6 +241,7 @@ async def list_thread(
             }
             for row in rows
         ],
+        "reply_channel": rows[-1].channel if rows else "whatsapp",
     }
 
 
@@ -406,14 +416,54 @@ async def send_message(
             reason="Manual reply sent; autopilot yields to the operator",
             source=source,
         )
-    _integration, config, api_key = await require_waha(session, actor.organization_id)
-    try:
-        chat_id = whatsapp_chat_id_override or whatsapp_chat_id(contact)
-        if whatsapp_chat_id_override and not phone_from_chat_id(whatsapp_chat_id_override):
-            raise WahaError("Refusing an invalid verified WhatsApp chat id")
-        external_id = await send_text(config, api_key, chat_id, data.body)
-    except WahaError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+    if data.channel == "instagram":
+        _integration, config, access_token = await require_instagram(
+            session, actor.organization_id
+        )
+        recipient_id = str((contact.custom_data or {}).get("instagram_scoped_id") or "")
+        if not recipient_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Instagram: клиент ещё не писал этому аккаунту. Начинать диалог первым нельзя.",
+            )
+        latest_inbound = (
+            await session.execute(
+                select(Message.occurred_at)
+                .where(
+                    Message.organization_id == actor.organization_id,
+                    Message.contact_id == contact.id,
+                    Message.channel == "instagram",
+                    Message.direction == DIRECTION_IN,
+                )
+                .order_by(Message.occurred_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest_inbound is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Instagram: ответ разрешён только после входящего сообщения клиента.",
+            )
+        if as_utc(latest_inbound) < utcnow() - timedelta(hours=24):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Instagram: 24-часовое окно ответа истекло. Клиент должен написать снова.",
+            )
+        try:
+            external_id = await send_instagram_text(
+                config, access_token, recipient_id, data.body
+            )
+        except InstagramError as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+    else:
+        _integration, config, api_key = await require_waha(session, actor.organization_id)
+        try:
+            chat_id = whatsapp_chat_id_override or whatsapp_chat_id(contact)
+            if whatsapp_chat_id_override and not phone_from_chat_id(whatsapp_chat_id_override):
+                raise WahaError("Refusing an invalid verified WhatsApp chat id")
+            external_id = await send_text(config, api_key, chat_id, data.body)
+        except WahaError as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
 
     # Held separately: the rollback below expires the instance, and reading an
     # expired attribute outside the greenlet context raises instead of loading.
@@ -500,7 +550,22 @@ async def _describe_media(
             error=str(exc),
         )
         return "[Голосовое сообщение — не удалось загрузить]", "voice"
-    transcript = await transcribe_voice(data, mimetype or content_type)
+    organization = await session.get(Organization, integration.organization_id)
+    transcription_context = None
+    if organization is not None:
+        business_context = read_autopilot_settings(
+            organization.settings
+        ).business_context.strip()
+        transcription_context = " · ".join(
+            part
+            for part in (organization.name, organization.business_type, business_context)
+            if part
+        )
+    transcript = await transcribe_voice(
+        data,
+        mimetype or content_type,
+        context=transcription_context,
+    )
     return transcript or "[Голосовое сообщение — распознать не удалось]", "voice"
 
 
@@ -649,6 +714,43 @@ async def record_inbound(
         return None
     contact = contacts[0]
 
+    return await _store_provider_message(
+        session,
+        actor,
+        integration,
+        contact,
+        channel="whatsapp",
+        body=body,
+        external_id=external_id,
+        direction=direction,
+        media_type=media_type,
+    )
+
+
+async def _store_provider_message(
+    session: AsyncSession,
+    actor: ActorContext,
+    integration: Integration,
+    contact: Contact,
+    *,
+    channel: str,
+    body: str,
+    external_id: str | None,
+    direction: str = DIRECTION_IN,
+    media_type: str | None = None,
+) -> Message | None:
+    """Persist one already-authenticated provider event for an existing contact."""
+    if external_id:
+        duplicate = (
+            await session.execute(
+                select(Message.id).where(
+                    Message.organization_id == integration.organization_id,
+                    Message.external_id == external_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if duplicate is not None:
+            return None
     # A message must never create a lead. The customer card is the explicit
     # admission to this CRM; messages only attach to it when it already exists.
     lead = await _lead_for_contact(session, integration.organization_id, contact.id)
@@ -656,7 +758,7 @@ async def record_inbound(
         await session.execute(select(Lead.id).where(Lead.id == lead.id).with_for_update())
     message = Message(
         organization_id=integration.organization_id,
-        channel="whatsapp",
+        channel=channel,
         direction=direction,
         contact_id=contact.id,
         lead_id=lead.id if lead else None,
@@ -712,6 +814,102 @@ async def record_inbound(
     )
     await session.commit()
     return message
+
+
+def _normalise_instagram_handle(value: str | None) -> str:
+    return str(value or "").strip().removeprefix("@").casefold()
+
+
+async def record_instagram_inbound(
+    session: AsyncSession,
+    actor: ActorContext,
+    integration: Integration,
+    *,
+    sender_id: str,
+    body: str,
+    external_id: str | None,
+) -> Message | None:
+    """Match an Instagram sender to exactly one existing tenant contact.
+
+    The scoped id is the durable delivery address. On the first inbound event we
+    also ask Meta for the username so a card containing ``@username`` can be bound.
+    Unknown and ambiguous senders are ignored rather than becoming cross-tenant or
+    unsolicited CRM records.
+    """
+    sender_id = sender_id.strip()
+    body = body.strip()
+    if not sender_id or not body:
+        return None
+    if external_id:
+        duplicate = (
+            await session.execute(
+                select(Message.id).where(
+                    Message.organization_id == integration.organization_id,
+                    Message.external_id == external_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if duplicate is not None:
+            return None
+
+    candidates = list(
+        (
+            await session.execute(
+                select(Contact).where(Contact.organization_id == integration.organization_id)
+            )
+        ).scalars()
+    )
+    contacts = [
+        contact
+        for contact in candidates
+        if str((contact.custom_data or {}).get("instagram_scoped_id") or "") == sender_id
+        or _normalise_instagram_handle(contact.instagram) == _normalise_instagram_handle(sender_id)
+    ]
+    username = ""
+    if not contacts:
+        try:
+            _row, config, access_token = await require_instagram(
+                session, integration.organization_id
+            )
+            profile = await get_sender_profile(config, access_token, sender_id)
+            username = _normalise_instagram_handle(profile.get("username"))
+        except (HTTPException, InstagramError) as exc:
+            logger.warning(
+                "instagram_sender_profile_unavailable",
+                organization_id=str(integration.organization_id),
+                error=str(exc),
+            )
+        if username:
+            contacts = [
+                contact
+                for contact in candidates
+                if _normalise_instagram_handle(contact.instagram) == username
+            ]
+    if len(contacts) != 1:
+        logger.info(
+            "instagram_sender_ignored",
+            organization_id=str(integration.organization_id),
+            sender_suffix=sender_id[-4:],
+            matches=len(contacts),
+        )
+        return None
+
+    contact = contacts[0]
+    contact.custom_data = {
+        **(contact.custom_data or {}),
+        "instagram_scoped_id": sender_id,
+    }
+    if not contact.instagram and username:
+        contact.instagram = username
+    return await _store_provider_message(
+        session,
+        actor,
+        integration,
+        contact,
+        channel="instagram",
+        body=body,
+        external_id=external_id,
+    )
 
 
 async def bulk_send_messages(

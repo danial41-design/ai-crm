@@ -10,7 +10,6 @@ from app.core.permissions import (
     ROLE_NAMES,
     SYSTEM_ROLE_RANKS,
 )
-from app.shared.time import utcnow
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -30,6 +29,12 @@ from app.models import (
     UserRole,
 )
 from app.modules.auth.schemas import LoginRequest, RefreshRequest, RegisterRequest, TokenResponse
+from app.modules.organizations.schemas import (
+    AutopilotOrgSettings,
+    write_autopilot_settings,
+    write_workspace_profile,
+)
+from app.shared.time import utcnow
 
 
 def _tokens(user_id: UUID, membership: OrganizationMembership) -> TokenResponse:
@@ -90,6 +95,12 @@ async def register(session: AsyncSession, data: RegisterRequest) -> TokenRespons
     user = User(email=email, password_hash=hash_password(data.password), full_name=data.full_name)
     session.add(user)
     await session.flush()
+    organization_settings = write_workspace_profile({}, data.workspace_profile)
+    if data.workspace_profile == "ALFA":
+        organization_settings = write_autopilot_settings(
+            organization_settings,
+            AutopilotOrgSettings(ai_enabled=False, delete_after_progressive=False),
+        )
     organization = Organization(
         name=data.organization_name,
         country=data.country.upper(),
@@ -97,6 +108,7 @@ async def register(session: AsyncSession, data: RegisterRequest) -> TokenRespons
         timezone=data.timezone,
         currency=data.currency.upper(),
         business_type=data.business_type,
+        settings=organization_settings,
     )
     session.add(organization)
     await session.flush()
@@ -114,7 +126,11 @@ async def register(session: AsyncSession, data: RegisterRequest) -> TokenRespons
             entity_type="organization",
             entity_id=organization.id,
             old_values=None,
-            new_values={"name": organization.name, "owner_membership_id": str(membership.id)},
+            new_values={
+                "name": organization.name,
+                "owner_membership_id": str(membership.id),
+                "workspace_profile": data.workspace_profile,
+            },
             reason="Initial organization registration",
         )
     )

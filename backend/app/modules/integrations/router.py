@@ -12,10 +12,12 @@ from app.modules.integrations.alfacrm import (
 from app.modules.integrations.schemas import (
     AlfaCRMImportJobOut,
     AlfaCRMImportRequest,
+    InstagramConnectRequest,
     WahaConnectRequest,
 )
 from app.modules.integrations.service import (
     check_qr_session_status,
+    connect_instagram,
     connect_waha,
     disconnect,
     fetch_qr_code,
@@ -57,6 +59,14 @@ async def connect_waha_route(
 ) -> dict[str, Any]:
     """Connect the tenant's WhatsApp channel. The webhook token is returned only here."""
     return await connect_waha(session, actor, data)
+
+
+@router.post("/instagram", status_code=status.HTTP_201_CREATED)
+async def connect_instagram_route(
+    data: InstagramConnectRequest, actor: ActorDep, session: SessionDep
+) -> dict[str, Any]:
+    """Connect an Instagram Professional account for inbound-first messaging."""
+    return await connect_instagram(session, actor, data)
 
 
 @router.post("/waha/session/start")

@@ -35,6 +35,17 @@ class WorkspaceProfileUpdate(BaseModel):
     profile: WorkspaceProfile
 
 
+class OnboardingPreferences(BaseModel):
+    """Profile-specific setup choices collected after registration."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    sources: list[str] = Field(default_factory=list, max_length=20)
+    actions: list[str] = Field(default_factory=list, max_length=20)
+    description: str = Field(default="", max_length=4000)
+    process: str = Field(default="", max_length=4000)
+
+
 class TelephonySettings(BaseModel):
     """Tenant-owned policy for the future voice channel.
 

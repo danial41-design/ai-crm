@@ -312,8 +312,10 @@ async def _record(
             external_id=external_id,
         )
         session.add(row)
-    previous_meta = (row.data or {}).get("_iflow", {}) if isinstance(row.data, dict) else {}
-    row.data = {"source": item, "_iflow": previous_meta}
+    previous = (row.data or {}) if isinstance(row.data, dict) else {}
+    previous_meta = previous.get("_iflow", {})
+    local_meta = previous.get("_local", {})
+    row.data = {"source": item, "_iflow": previous_meta, "_local": local_meta}
     return row
 
 

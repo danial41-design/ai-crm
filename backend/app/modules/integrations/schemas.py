@@ -43,6 +43,17 @@ class WahaConnectResponse(BaseModel):
     webhook_token: str
 
 
+class InstagramConnectRequest(BaseModel):
+    """Tenant-owned Meta credentials, stored only as environment references."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    account_id: str = Field(pattern=r"^[0-9]{3,40}$")
+    api_version: str = Field(default="v25.0", pattern=r"^v[0-9]{1,2}\.[0-9]+$")
+    credential_ref: str = Field(pattern=r"^env:[A-Z][A-Z0-9_]{2,63}$")
+    app_secret_ref: str = Field(pattern=r"^env:[A-Z][A-Z0-9_]{2,63}$")
+
+
 class AlfaCRMImportRequest(BaseModel):
     """Credentials are used for this import only and are never persisted."""
 

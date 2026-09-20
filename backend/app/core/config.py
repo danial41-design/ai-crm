@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     #: Speech-to-text model for inbound WhatsApp voice notes. Separate from
     #: `knowledge_transcribe_model`: that one transcribes uploaded material on a
     #: background worker, this one runs inline on a client's incoming message.
-    openai_transcription_model: str = "whisper-1"
+    openai_transcription_model: str = "gpt-4o-transcribe"
     cors_origins: str = "http://localhost:3000"
     #: Comma-separated allow-list for the operator console. This is intentionally
     #: separate from tenant roles: an OWNER of one customer organization must not

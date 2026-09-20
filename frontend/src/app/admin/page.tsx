@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { LogOut, RefreshCw, ShieldCheck } from "lucide-react";
+import { LogOut, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { clearToken, api } from "@/lib/api";
 
 type IntegrationHealth = { provider: string; status: string; last_error: string | null };
@@ -38,21 +39,26 @@ function statusTone(status: string): string {
 }
 
 export default function PlatformAdminPage() {
+  const router = useRouter();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
   const [events, setEvents] = useState<{ organization: string; rows: EventRow[] } | null>(null);
 
   const load = useCallback(async () => {
-    setError("");
     try {
-      setOverview(await api<Overview>("/platform-admin/overview"));
+      const result = await api<Overview>("/platform-admin/overview");
+      setOverview(result);
+      setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Не удалось загрузить кабинет администратора.");
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
+  }, [load]);
 
   async function setKasator(organization: OrganizationHealth, enabled: boolean) {
     setBusyId(organization.id);
@@ -95,6 +101,23 @@ export default function PlatformAdminPage() {
     }
   }
 
+  async function deleteOrganization(organization: OrganizationHealth) {
+    const confirmed = window.confirm(
+      `Удалить организацию «${organization.name}»? Все её данные, интеграции и история будут удалены без восстановления.`,
+    );
+    if (!confirmed) return;
+    setBusyId(organization.id);
+    try {
+      await api(`/platform-admin/organizations/${organization.id}`, { method: "DELETE" });
+      if (events?.organization === organization.name) setEvents(null);
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось удалить организацию.");
+    } finally {
+      setBusyId("");
+    }
+  }
+
   return (
     <main className="min-h-dvh bg-[#111114] px-4 py-6 text-slate-100 sm:px-8">
       <div className="mx-auto max-w-7xl">
@@ -106,7 +129,7 @@ export default function PlatformAdminPage() {
           </div>
           <div className="flex gap-2">
             <button onClick={() => void load()} className="inline-flex items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-sm hover:bg-white/5"><RefreshCw size={15} /> Обновить</button>
-            <button onClick={() => { clearToken(); window.location.assign("/login"); }} className="inline-flex items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-sm hover:bg-white/5"><LogOut size={15} /> Выйти</button>
+            <button onClick={() => { clearToken(); router.push("/login"); }} className="inline-flex items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-sm hover:bg-white/5"><LogOut size={15} /> Выйти</button>
           </div>
         </header>
 
@@ -117,7 +140,7 @@ export default function PlatformAdminPage() {
               type="button"
               onClick={() => {
                 clearToken();
-                window.location.assign("/login");
+                router.push("/login");
               }}
               className="rounded-md border border-rose-300/40 px-3 py-1.5 font-medium text-rose-100 hover:bg-rose-900/50"
             >
@@ -149,7 +172,7 @@ export default function PlatformAdminPage() {
                 <option value="ALFA">AlfaCRM</option>
                 <option value="HYBRID">Объединённый</option>
               </select>
-              <button disabled={busyId === organization.id} onClick={() => void setKasator(organization, !organization.kasator_enabled)} className={`w-fit rounded-md px-2.5 py-1 text-xs font-semibold disabled:opacity-50 ${organization.kasator_enabled ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-700 text-slate-300"}`}>{organization.kasator_enabled ? "Включён" : "Выключен"}</button>
+              <button disabled={busyId === organization.id || organization.workspace_profile === "ALFA"} onClick={() => void setKasator(organization, !organization.kasator_enabled)} className={`w-fit rounded-md px-2.5 py-1 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${organization.kasator_enabled ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-700 text-slate-300"}`}>{organization.workspace_profile === "ALFA" ? "Недоступен" : organization.kasator_enabled ? "Включён" : "Выключен"}</button>
               <div className="space-y-1.5 text-xs">
                 {organization.capacity && (
                   <p className={organization.capacity.mode === "TAIL" ? "text-amber-300" : "text-emerald-300"}>
@@ -160,7 +183,10 @@ export default function PlatformAdminPage() {
                 {organization.integrations.length === 0 ? <span className="text-slate-500">Нет интеграций</span> : organization.integrations.map((integration) => <p key={integration.provider} className="text-slate-300"><span className={`mr-1.5 inline-block rounded px-1.5 py-0.5 ${statusTone(integration.status)}`}>{integration.status}</span>{integration.provider}{integration.last_error ? ` · ${integration.last_error}` : ""}</p>)}
                 {organization.import && <p className="text-slate-400">Импорт: {organization.import.status} · {organization.import.progress_percent}%{organization.import.current_section ? ` · ${organization.import.current_section}` : ""}</p>}
               </div>
-              <button onClick={() => void loadEvents(organization)} className="rounded-md border border-white/15 px-2.5 py-1.5 text-xs hover:bg-white/5">Журнал</button>
+              <div className="flex items-center gap-2">
+                <button onClick={() => void loadEvents(organization)} className="rounded-md border border-white/15 px-2.5 py-1.5 text-xs hover:bg-white/5">Журнал</button>
+                <button disabled={busyId === organization.id} onClick={() => void deleteOrganization(organization)} aria-label={`Удалить ${organization.name}`} title="Удалить организацию" className="rounded-md border border-rose-500/30 p-1.5 text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"><Trash2 size={15} /></button>
+              </div>
             </article>
           ))}
         </section>}

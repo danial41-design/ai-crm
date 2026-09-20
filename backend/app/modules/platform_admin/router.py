@@ -3,11 +3,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import PlatformAdminDep, SessionDep
+from app.core.config import settings
 from app.models import AuditLog, Integration, Organization
 from app.modules.integrations.models import AlfaCRMImportJob
+from app.modules.integrations.service import WAHA_PROVIDER, resolve_secret, tenant_session_name
+from app.modules.integrations.waha import WahaConfig, logout_session
 from app.modules.organizations.schemas import (
     WorkspaceProfileUpdate,
     read_autopilot_settings,
@@ -30,17 +34,19 @@ def _organization_row(
 ) -> dict[str, Any]:
     autopilot = read_autopilot_settings(organization.settings)
     runtime = dict((organization.settings or {}).get("autopilot_state") or {})
+    profile = read_workspace_profile(organization.settings)
     return {
         "id": str(organization.id),
         "name": organization.name,
         "city": organization.city,
         "business_type": organization.business_type,
-        "workspace_profile": read_workspace_profile(organization.settings),
-        "kasator_enabled": autopilot.ai_enabled,
+        "workspace_profile": profile,
+        "kasator_enabled": profile != "ALFA" and autopilot.ai_enabled,
         "capacity": runtime.get("capacity"),
         "integrations": [
             {"provider": row.provider, "status": row.status, "last_error": row.last_error}
             for row in integrations
+            if not (profile == "ALFA" and row.provider == WAHA_PROVIDER)
         ],
         "import": None
         if latest_job is None
@@ -123,6 +129,11 @@ async def update_kasator(
     organization = await session.get(Organization, organization_id)
     if organization is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
+    if data.enabled and read_workspace_profile(organization.settings) == "ALFA":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Касатор недоступен для организации только с AlfaCRM",
+        )
     before = read_autopilot_settings(organization.settings)
     organization.settings = write_autopilot_settings(
         organization.settings, before.model_copy(update={"ai_enabled": data.enabled})
@@ -163,6 +174,7 @@ async def update_workspace_profile(
         next_settings = write_autopilot_settings(
             next_settings, autopilot.model_copy(update={"ai_enabled": False})
         )
+        await _remove_iflow_whatsapp(session, organization.id)
     organization.settings = next_settings
     session.add(
         AuditLog(
@@ -179,3 +191,54 @@ async def update_workspace_profile(
     )
     await session.commit()
     return {"profile": data.profile}
+
+
+async def _remove_iflow_whatsapp(session: AsyncSession, organization_id: UUID) -> None:
+    """Stop the tenant WAHA process and invalidate its webhook before Alfa-only mode."""
+    integrations = list(
+        (
+            await session.execute(
+                select(Integration).where(
+                    Integration.organization_id == organization_id,
+                    Integration.provider == WAHA_PROVIDER,
+                )
+            )
+        ).scalars()
+    )
+    for integration in integrations:
+        try:
+            config = dict(integration.config or {})
+            await logout_session(
+                WahaConfig(
+                    str(config.get("base_url") or settings.waha_base_url),
+                    str(config.get("session") or tenant_session_name(organization_id)),
+                ),
+                resolve_secret(integration.credential_ref),
+            )
+        except Exception:
+            # Deleting the DB row still invalidates the signed webhook immediately.
+            pass
+        await session.delete(integration)
+
+
+@router.delete("/organizations/{organization_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_organization(
+    organization_id: UUID,
+    actor: PlatformAdminDep,
+    session: SessionDep,
+) -> None:
+    """Permanently remove one tenant and all tenant-owned data."""
+    organization = await session.get(Organization, organization_id)
+    if organization is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
+    if organization_id == actor.organization_id:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Нельзя удалить организацию текущей сессии администратора",
+        )
+    await _remove_iflow_whatsapp(session, organization_id)
+    # Audit rows deliberately use RESTRICT so ordinary tenant code can never erase
+    # its history. A platform-level tenant deletion is the explicit exception.
+    await session.execute(delete(AuditLog).where(AuditLog.organization_id == organization_id))
+    await session.delete(organization)
+    await session.commit()
