@@ -36,7 +36,10 @@ class TestCallEventIn(BaseModel):
     @field_validator("text")
     @classmethod
     def clean_event_text(cls, value: str) -> str:
-        return " ".join(value.split())
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("event text must not be blank")
+        return cleaned
 
 
 class FinishTestCallIn(BaseModel):
